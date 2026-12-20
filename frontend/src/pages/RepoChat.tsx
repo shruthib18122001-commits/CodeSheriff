@@ -1,15 +1,30 @@
 import { useEffect, useRef, useState, type ClipboardEvent } from "react";
-import { useParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import EffortPicker from "../components/EffortPicker";
+import Markdown from "../components/Markdown";
 import RepoTabs from "../components/RepoTabs";
 import Sidebar from "../components/Sidebar";
-import { fetchRepoStatus, fetchRepos, type Attachment, type Repo, type ThinkingLevel } from "../lib/api";
+import { githubFileUrl, type Attachment, type ThinkingLevel } from "../lib/api";
 import { useChat } from "../lib/useChat";
+import { useRepoInfo } from "../lib/useRepo";
 
 const STATUS_STEPS = ["pending", "cloning", "parsing", "embedding", "ready"];
 // Mirrors backend MAX_ATTACHMENTS_BYTES (app/api/query.py) so oversized
 // files are rejected client-side instead of round-tripping to the server.
-const MAX_ATTACHMENTS_BYTES = 15 * 1024 * 1024;
+const MAX_ATTACHMENTS_BYTES = 8 * 1024 * 1024;
+// Images go to the vision model; text-like files are read inline.
+const ATTACH_ACCEPT =
+  "image/png,image/jpeg,image/webp,image/gif,text/*,.log,.txt,.md,.json,.yaml,.yml,.toml,.xml,.csv,.py,.js,.ts,.tsx,.jsx,.go,.java,.rb,.rs,.sql,.sh,.env.example";
+
+// Good first questions for someone new to a codebase.
+const STARTER_QUESTIONS = [
+  "Give me a high-level tour of this codebase: what does it do and what are the main parts?",
+  "How do I run this project locally, and how is it configured?",
+  "Walk me through what happens end to end when a typical request comes in.",
+  "Where should I start reading if I want to make my first small change?",
+  "What conventions and patterns should I follow when adding a new feature here?",
+  "How is this project tested, and how do I run the tests?",
+];
 
 interface PendingAttachment extends Attachment {
   id: string;
@@ -45,12 +60,13 @@ async function filesToAttachments(files: File[]): Promise<PendingAttachment[]> {
 
 function RepoChat() {
   const { repoId } = useParams<{ repoId: string }>();
-  const [repo, setRepo] = useState<Repo | null>(null);
-  const [question, setQuestion] = useState("");
+  const { repo } = useRepoInfo(repoId);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [question, setQuestion] = useState(() => searchParams.get("q") ?? "");
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>("low");
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
-  const { messages, send, sending, answeredCount } = useChat(repoId ?? "");
+  const { messages, send, sending, answeredCount, clear } = useChat(repoId ?? "");
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -61,7 +77,7 @@ function RepoChat() {
         const combined = [...prev, ...next];
         const totalBytes = combined.reduce((sum, a) => sum + a.data.length * 0.75, 0);
         if (totalBytes > MAX_ATTACHMENTS_BYTES) {
-          setAttachError("Attachments too large — 15MB total limit.");
+          setAttachError("Attachments too large — 8MB total limit.");
           return prev;
         }
         setAttachError(null);
@@ -82,43 +98,24 @@ function RepoChat() {
     if (files.length > 0) addAttachments(files);
   }
 
-  // Poll repo status every 3s while indexing so the progress bar and the
-  // question box (disabled until ready) stay in sync with the backend.
+  // A "?q=" prefill (e.g. from "Ask about this lesson") is consumed once.
   useEffect(() => {
-    if (!repoId) return;
-    let active = true;
-
-    async function poll() {
-      try {
-        const [status, repos] = await Promise.all([fetchRepoStatus(repoId!), fetchRepos()]);
-        if (!active) return;
-        const match = repos.find((r) => r.id === repoId) ?? null;
-        setRepo(match ? { ...match, index_status: status.index_status } : null);
-      } catch {
-        // transient network hiccup -- keep showing the last known state
-      }
-    }
-
-    poll();
-    const timer = window.setInterval(poll, 3000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [repoId]);
+    if (searchParams.has("q")) setSearchParams({}, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  function handleSend() {
-    if (!question.trim() || sending) return;
+  function handleSend(override?: string) {
+    const text = override ?? question;
+    if (!text.trim() || sending) return;
     const attachments: Attachment[] = pendingAttachments.map(({ filename, mime_type, data }) => ({
       filename,
       mime_type,
       data,
     }));
-    send(question, thinkingLevel, attachments.length > 0 ? attachments : undefined);
+    send(text, thinkingLevel, attachments.length > 0 ? attachments : undefined);
     setQuestion("");
     pendingAttachments.forEach((a) => a.previewUrl && URL.revokeObjectURL(a.previewUrl));
     setPendingAttachments([]);
@@ -133,7 +130,7 @@ function RepoChat() {
       <div className="main-panel">
         <div className="main-panel-header">
           <h2>{repo?.github_full_name ?? "Loading…"}</h2>
-          <RepoTabs active="chat" />
+          <RepoTabs active="chat" role={repo?.role} />
         </div>
         <div className="main-panel-body">
           {!isReady && !isFailed && repo && (
@@ -144,13 +141,32 @@ function RepoChat() {
               </div>
             </>
           )}
-          {isFailed && <p className="error-text">Indexing failed for this repo. Try reconnecting it.</p>}
+          {isFailed && (
+            <p className="error-text">
+              Indexing failed for this repo.{" "}
+              {repo?.role === "owner" ? "Re-index it from the Team tab." : "Ask the repo owner to re-index it."}
+            </p>
+          )}
 
           <div className="chat-container">
+            {messages.length > 0 && (
+              <div className="chat-toolbar">
+                <button className="link-button" onClick={clear} disabled={sending}>
+                  + New conversation
+                </button>
+              </div>
+            )}
             <div className="chat-messages">
               {messages.length === 0 && isReady && (
-                <div className="empty-state" style={{ height: "auto", padding: "40px 0" }}>
-                  <p>Ask anything about this codebase to get started.</p>
+                <div className="empty-state" style={{ height: "auto", padding: "32px 0" }}>
+                  <p>Ask anything about this codebase — follow-up questions keep the conversation's context.</p>
+                  <div className="starter-questions">
+                    {STARTER_QUESTIONS.map((q) => (
+                      <button key={q} className="starter-question" onClick={() => handleSend(q)} disabled={sending}>
+                        {q}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
               {messages.map((m) => (
@@ -169,15 +185,27 @@ function RepoChat() {
                   {m.error && <div className="chat-answer error">{m.error}</div>}
                   {m.answer && (
                     <div className="chat-answer">
-                      {m.answer}
+                      <Markdown>{m.answer}</Markdown>
                       {m.sources && m.sources.length > 0 && (
                         <div className="chat-sources">
-                          {m.sources.map((s, i) => (
-                            <span className="source-chip" key={i}>
-                              {s.file_path}:{s.start_line}-{s.end_line}
-                              {s.symbol_name ? ` (${s.symbol_name})` : ""}
-                            </span>
-                          ))}
+                          {m.sources.map((s, i) =>
+                            repo ? (
+                              <a
+                                className="source-chip"
+                                key={i}
+                                href={githubFileUrl(repo, s.file_path, s.start_line, s.end_line)}
+                                target="_blank"
+                                rel="noreferrer noopener"
+                              >
+                                {s.file_path}:{s.start_line}-{s.end_line}
+                                {s.symbol_name ? ` (${s.symbol_name})` : ""}
+                              </a>
+                            ) : (
+                              <span className="source-chip" key={i}>
+                                {s.file_path}:{s.start_line}-{s.end_line}
+                              </span>
+                            )
+                          )}
                         </div>
                       )}
                     </div>
@@ -217,6 +245,7 @@ function RepoChat() {
                 <input
                   type="file"
                   multiple
+                  accept={ATTACH_ACCEPT}
                   ref={fileInputRef}
                   style={{ display: "none" }}
                   onChange={(e) => {
@@ -229,7 +258,7 @@ function RepoChat() {
                   className="attach-button"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={!isReady || sending}
-                  title="Attach files or images"
+                  title="Attach screenshots or text files (logs, code, config)"
                 >
                   +
                 </button>
@@ -245,7 +274,7 @@ function RepoChat() {
                 <EffortPicker value={thinkingLevel} onChange={setThinkingLevel} disabled={!isReady || sending} />
                 <button
                   className="btn btn-primary"
-                  onClick={handleSend}
+                  onClick={() => handleSend()}
                   disabled={!isReady || sending || !question.trim()}
                 >
                   {sending ? "Asking…" : "Ask"}

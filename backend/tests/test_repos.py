@@ -19,11 +19,15 @@ from app.api.repos import (
 from app.models.repo import IndexStatus
 
 
-def test_list_repos_returns_current_users_repos(make_user, fake_db):
+def test_list_repos_returns_owned_and_joined_repos_with_role(make_user, make_repo, fake_db):
     user = make_user()
-    fake_db.query.return_value.filter.return_value.all.return_value = ["repo-a", "repo-b"]
+    owned = make_repo(owner_id=user.id, github_full_name="me/mine")
+    joined = make_repo(github_full_name="acme/platform")  # someone else's, joined via invite
+    fake_db.query.return_value.filter.return_value.all.return_value = [owned, joined]
 
-    assert list_repos(current_user=user, db=fake_db) == ["repo-a", "repo-b"]
+    result = list_repos(current_user=user, db=fake_db)
+
+    assert [(r.github_full_name, r.role) for r in result] == [("me/mine", "owner"), ("acme/platform", "learner")]
 
 
 def test_connect_repo_happy_path(make_user, fake_db, monkeypatch):
@@ -117,13 +121,13 @@ def test_get_repo_architecture_uses_cache_when_present(make_user, make_repo, fak
     fake_redis.get.return_value = json.dumps({"nodes": [], "edges": []})
     monkeypatch.setattr(repos_api, "redis_conn", fake_redis)
 
-    raw_completion_mock = MagicMock()
-    monkeypatch.setattr(repos_api, "raw_completion", raw_completion_mock)
+    json_completion_mock = MagicMock()
+    monkeypatch.setattr(repos_api, "json_completion", json_completion_mock)
 
     result = get_repo_architecture(repo.id, current_user=user, db=fake_db)
 
     assert result == {"nodes": [], "edges": []}
-    raw_completion_mock.assert_not_called()  # cache hit must skip the LLM call
+    json_completion_mock.assert_not_called()  # cache hit must skip the LLM call
 
 
 def test_get_repo_architecture_calls_llm_on_cache_miss(make_user, make_repo, fake_db, monkeypatch):
@@ -141,7 +145,7 @@ def test_get_repo_architecture_calls_llm_on_cache_miss(make_user, make_repo, fak
     llm_json = json.dumps(
         {"nodes": [{"id": "app", "label": "app.py", "description": "entrypoint", "type": "module"}], "edges": []}
     )
-    monkeypatch.setattr(repos_api, "raw_completion", lambda prompt, max_tokens=3000: llm_json)
+    monkeypatch.setattr(repos_api, "json_completion", lambda prompt, max_tokens=3000: llm_json)
 
     result = get_repo_architecture(repo.id, current_user=user, db=fake_db)
 
@@ -185,7 +189,7 @@ def test_get_repo_drift_flags_mismatches(make_user, make_repo, fake_db, monkeypa
     drift_json = json.dumps(
         {"drifts": [{"description": "README mentions Redis but no Redis client code found", "severity": "medium", "file": None}]}
     )
-    monkeypatch.setattr(repos_api, "raw_completion", lambda prompt, max_tokens=2000: drift_json)
+    monkeypatch.setattr(repos_api, "json_completion", lambda prompt, max_tokens=2000: drift_json)
 
     result = get_repo_drift(repo.id, current_user=user, db=fake_db)
 

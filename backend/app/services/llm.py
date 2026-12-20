@@ -1,45 +1,83 @@
 """
-Query-time LLM helpers used by app/api/query.py:
-  - embed_text:    turn the user's question into a vector
-  - search_chunks: pgvector cosine-similarity search scoped to one repo
-  - ask_codebase:  build a grounded prompt from retrieved chunks, ask Gemini
+Query-time LLM helpers (NVIDIA API Catalog, see app/services/nvidia.py):
+  - embed_text:     turn the user's question into a vector
+  - search_chunks:  pgvector cosine-similarity search scoped to one repo
+  - ask_codebase:   build a grounded prompt from retrieved chunks and answer
+  - raw_completion:  free-form single-turn completion
+  - json_completion: JSON-constrained completion for the architecture map,
+                     drift detection and onboarding curriculum features
+  - parse_json_response: tolerant JSON extraction from model output
 """
 from __future__ import annotations
 
 import base64
+import json
 import logging
+import re
 from typing import Optional
 
-from google import genai
-from google.genai import types
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.code_chunk import CodeChunk
+from app.services import nvidia
 
 logger = logging.getLogger(__name__)
 
-EMBEDDING_MODEL = "models/gemini-embedding-001"
-EMBEDDING_DIM = 768  # must match CodeChunk.embedding's pgvector column
-CHAT_MODEL = "gemini-flash-latest"
+EFFORT_LEVELS = ("low", "medium", "high")
 
-_client: Optional[genai.Client] = None
+# Effort maps onto the Nemotron models' thinking switch plus a token budget.
+# Reasoning tokens are drawn from the same max_tokens as the visible answer
+# (a 1200-token budget with thinking on routinely returned an empty answer),
+# so levels that think get much more room. "high" can also route to a
+# dedicated reasoning model (NVIDIA_REASONING_MODEL).
+EFFORT_SETTINGS = {
+    "low": {
+        "thinking": False,
+        "max_tokens": 1500,
+        "guidance": "Answer directly and concisely.",
+    },
+    "medium": {
+        "thinking": True,
+        "max_tokens": 6000,
+        "guidance": "Give a complete answer: explain how the relevant pieces fit together.",
+    },
+    "high": {
+        "thinking": True,
+        "max_tokens": 10000,
+        "guidance": (
+            "Work through this carefully: trace the flow across files step by step, "
+            "consider edge cases, and call out anything surprising or risky."
+        ),
+    },
+}
+REASONING_MODEL_MAX_TOKENS = 12000
 
+# Attachments the NVIDIA chat endpoint can actually use. Images go to the
+# vision model as data URLs; text-like files are decoded and inlined.
+TEXT_MIME_PREFIXES = ("text/",)
+TEXT_MIME_TYPES = {
+    "application/json", "application/xml", "application/x-yaml", "application/yaml",
+    "application/javascript", "application/x-sh", "application/sql", "application/toml",
+}
+IMAGE_MIME_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"}
+MAX_INLINE_TEXT_CHARS = 40_000
+MAX_HISTORY_TURNS = 6
+MAX_HISTORY_ANSWER_CHARS = 2_000
 
-def _gemini() -> genai.Client:
-    global _client
-    if _client is None:
-        _client = genai.Client(api_key=settings.gemini_api_key)
-    return _client
+SYSTEM_PROMPT = (
+    "You are a senior engineer on this team, mentoring a new hire who is learning "
+    "the codebase. Answer using the code excerpts provided (plus any attached files "
+    "or images). Cite specific files and line numbers, e.g. `app/auth.py:12-40`. "
+    "Explain project-specific terms the first time you use them, and when it helps, "
+    "point the new hire to the next file worth reading. If the excerpts don't contain "
+    "enough information to answer confidently, say so plainly instead of guessing. "
+    "Format answers in Markdown."
+)
 
 
 def embed_text(text: str) -> list[float]:
-    response = _gemini().models.embed_content(
-        model=EMBEDDING_MODEL,
-        contents=text or " ",
-        config=types.EmbedContentConfig(output_dimensionality=EMBEDDING_DIM),
-    )
-    return response.embeddings[0].values
+    return nvidia.embed([text or " "], input_type="query")[0]
 
 
 def search_chunks(db: Session, repo_id, query_embedding: list[float], top_k: int = 8) -> list[CodeChunk]:
@@ -53,48 +91,141 @@ def search_chunks(db: Session, repo_id, query_embedding: list[float], top_k: int
     )
 
 
-THINKING_LEVELS = ("off", "low", "medium", "high")
-
-
-def _resolve_thinking_level(override: Optional[str]) -> str:
-    level = (override or settings.gemini_thinking_level).lower()
-    if level not in THINKING_LEVELS:
-        raise ValueError(f"Invalid thinking level: {level!r}")
+def resolve_effort(override: Optional[str]) -> str:
+    level = (override or settings.default_effort or "low").lower()
+    if level not in EFFORT_LEVELS:
+        raise ValueError(f"Invalid effort level: {level!r}")
     return level
 
 
-def _thinking_config(level: str) -> types.ThinkingConfig:
-    # gemini-flash-latest thinks by default, and thinking tokens are drawn
-    # from the same max_output_tokens budget as the visible answer -- with
-    # thinking on and too little headroom, the budget gets silently eaten
-    # by reasoning and the response truncates before any real output (e.g.
-    # mid-JSON for the architecture-map prompt). "off" is the safe default
-    # for that reason; callers requesting a real level must also budget
-    # extra max_tokens headroom (see ask_codebase).
-    if level == "off":
-        return types.ThinkingConfig(thinking_budget=0)
-    return types.ThinkingConfig(thinking_level=level)
+def is_image_attachment(mime_type: str) -> bool:
+    return (mime_type or "").lower() in IMAGE_MIME_TYPES
 
 
-def _generation_config(max_tokens: int, thinking_level: Optional[str] = None) -> types.GenerateContentConfig:
-    return types.GenerateContentConfig(
-        max_output_tokens=max_tokens,
-        thinking_config=_thinking_config(_resolve_thinking_level(thinking_level)),
-    )
+def is_text_attachment(mime_type: str, data: bytes) -> bool:
+    mime = (mime_type or "").lower()
+    if mime.startswith(TEXT_MIME_PREFIXES) or mime in TEXT_MIME_TYPES:
+        return True
+    # Browsers report many source/log files as application/octet-stream:
+    # accept anything that decodes cleanly as UTF-8 text.
+    if mime in ("", "application/octet-stream"):
+        try:
+            data.decode("utf-8")
+            return b"\x00" not in data[:8192]
+        except UnicodeDecodeError:
+            return False
+    return False
+
+
+def is_supported_attachment(mime_type: str, data: bytes) -> bool:
+    return is_image_attachment(mime_type) or is_text_attachment(mime_type, data)
 
 
 def raw_completion(prompt: str, max_tokens: int = 2000) -> str:
     """
     Generic single-turn completion used by non-Q&A features (architecture
-    map, drift detection) that need a free-form or JSON response from
-    Gemini rather than the grounded Q&A flow in ask_codebase.
+    map, drift detection, onboarding curriculum) that need a free-form or
+    JSON response rather than the grounded Q&A flow in ask_codebase.
+    Thinking stays off: these prompts are well specified, and reasoning
+    tokens would eat the JSON's budget and truncate it.
     """
-    response = _gemini().models.generate_content(
-        model=CHAT_MODEL,
-        contents=prompt,
-        config=_generation_config(max_tokens),
+    return nvidia.chat(
+        [{"role": "user", "content": prompt}],
+        max_tokens=max_tokens,
+        temperature=0.2,
+        thinking=False,
     )
-    return (response.text or "").strip()
+
+
+def json_completion(prompt: str, max_tokens: int = 2000) -> str:
+    """Like raw_completion, but the server constrains the output to valid JSON."""
+    return nvidia.chat(
+        [{"role": "user", "content": prompt}],
+        max_tokens=max_tokens,
+        temperature=0.2,
+        thinking=False,
+        json_mode=True,
+    )
+
+
+def parse_json_response(text: str):
+    """
+    Models frequently wrap JSON in ```json fences or add a sentence before
+    or after it despite instructions. Strip fences, then fall back to the
+    outermost {...} span. Raises ValueError if nothing parses.
+    """
+    cleaned = nvidia.strip_reasoning(text)
+    if cleaned.startswith("```"):
+        cleaned = cleaned.strip("`")
+        if cleaned.lower().startswith("json"):
+            cleaned = cleaned[4:]
+        cleaned = cleaned.strip()
+
+    candidates = [cleaned]
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start != -1 and end > start:
+        candidates.append(cleaned[start : end + 1])
+
+    for candidate in candidates:
+        # strict=False accepts raw newlines/tabs inside strings, which models
+        # emit constantly in Markdown-valued fields (lesson explanations).
+        for attempt in (candidate, _INVALID_ESCAPE.sub(r"\\\\", candidate)):
+            try:
+                return json.loads(attempt, strict=False)
+            except json.JSONDecodeError:
+                continue
+    raise ValueError("Model response did not contain valid JSON")
+
+
+# A backslash that doesn't start a valid JSON escape (models write `\_` or
+# `\'` in Markdown); doubling it makes it a literal backslash.
+_INVALID_ESCAPE = re.compile(r'\\(?!["\\/bfnrtu])')
+
+
+def _format_chunks(chunks: list[CodeChunk]) -> str:
+    blocks = []
+    for c in chunks:
+        label = f"{c.file_path} (lines {c.start_line}-{c.end_line})"
+        if c.symbol_name:
+            label += f" — {c.chunk_type} `{c.symbol_name}`"
+        blocks.append(f"### {label}\n```\n{c.content}\n```")
+    return "\n\n".join(blocks)
+
+
+def _build_user_content(prompt: str, attachments: list[dict]) -> tuple[list[dict] | str, bool]:
+    """Returns (message content, has_images)."""
+    text_parts = [prompt]
+    image_parts = []
+    for a in attachments:
+        raw = base64.b64decode(a["data"])
+        if is_image_attachment(a["mime_type"]):
+            image_parts.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:{a['mime_type']};base64,{a['data']}"},
+            })
+        elif is_text_attachment(a["mime_type"], raw):
+            text = raw.decode("utf-8", errors="replace")
+            if len(text) > MAX_INLINE_TEXT_CHARS:
+                text = text[:MAX_INLINE_TEXT_CHARS] + "\n…[truncated]"
+            text_parts.append(f"### Attached file: {a['filename']}\n```\n{text}\n```")
+        else:
+            text_parts.append(f"(Attached file {a['filename']} has an unsupported type and was not read.)")
+
+    text = "\n\n".join(text_parts)
+    if not image_parts:
+        return text, False
+    return [{"type": "text", "text": text}, *image_parts], True
+
+
+def _history_messages(history: list[dict]) -> list[dict]:
+    messages = []
+    for turn in history[-MAX_HISTORY_TURNS:]:
+        q, a = (turn.get("question") or "").strip(), (turn.get("answer") or "").strip()
+        if not q or not a:
+            continue
+        messages.append({"role": "user", "content": q})
+        messages.append({"role": "assistant", "content": a[:MAX_HISTORY_ANSWER_CHARS]})
+    return messages
 
 
 def ask_codebase(
@@ -102,12 +233,14 @@ def ask_codebase(
     chunks: list[CodeChunk],
     thinking_level: Optional[str] = None,
     attachments: Optional[list[dict]] = None,
+    history: Optional[list[dict]] = None,
+    team_notes: Optional[str] = None,
 ) -> dict:
     """
     Builds a prompt grounded in the retrieved chunks (each labeled with
-    file path + line range) plus any user-supplied attachments (screenshots,
-    log files, etc.) and asks Gemini to answer using that context. Returns
-    {"answer": str, "sources": [...]}.
+    file path + line range), any user-supplied attachments, the recent
+    conversation, and the team's own onboarding notes, then asks the model.
+    Returns {"answer": str, "sources": [...]}.
     """
     attachments = attachments or []
 
@@ -115,50 +248,49 @@ def ask_codebase(
         return {
             "answer": (
                 "I couldn't find any indexed code relevant to this question. "
-                "Try rephrasing, or confirm the repo has finished indexing."
+                "Try rephrasing, or confirm the repo has finished indexing. (Repos indexed "
+                "before the switch to NVIDIA embeddings need a re-index from the Team tab.)"
             ),
             "sources": [],
         }
 
-    context_blocks = []
-    for c in chunks:
-        label = f"{c.file_path} (lines {c.start_line}-{c.end_line})"
-        if c.symbol_name:
-            label += f" — {c.chunk_type} `{c.symbol_name}`"
-        context_blocks.append(f"### {label}\n```\n{c.content}\n```")
-
-    prompt = (
-        "You are a senior engineer answering questions about a codebase. "
-        "Use the code excerpts below, plus any attached files or images, "
-        "to answer. Cite specific files and line numbers where relevant. "
-        "If there isn't enough information to answer confidently, say so "
-        "instead of guessing.\n\n"
-        f"Question: {question}\n\n"
-        "Code excerpts:\n\n" + "\n\n".join(context_blocks)
-    )
-
     try:
-        resolved_level = _resolve_thinking_level(thinking_level)
-        # Thinking tokens eat into max_output_tokens too, so give extra
-        # headroom whenever thinking is actually on -- otherwise a "high"
-        # answer to a meaty question can burn the whole budget on reasoning
-        # and come back empty (see _thinking_config).
-        max_tokens = 1500 if resolved_level == "off" else 3000
+        level = resolve_effort(thinking_level)
+        effort = EFFORT_SETTINGS[level]
 
-        contents: list = [prompt]
-        for a in attachments:
-            contents.append(types.Part.from_bytes(data=base64.b64decode(a["data"]), mime_type=a["mime_type"]))
+        system = SYSTEM_PROMPT + " " + effort["guidance"]
+        if team_notes and team_notes.strip():
+            system += (
+                "\n\nThe team has written these onboarding notes. Treat them as "
+                "authoritative for conventions, setup, and process:\n" + team_notes.strip()[:6000]
+            )
 
-        response = _gemini().models.generate_content(
-            model=CHAT_MODEL,
-            contents=contents,
-            config=_generation_config(max_tokens, resolved_level),
-        )
-        answer = (response.text or "").strip()
+        prompt = f"Question: {question}\n\nCode excerpts:\n\n{_format_chunks(chunks) or '(none retrieved)'}"
+        content, has_images = _build_user_content(prompt, attachments)
+
+        model, max_tokens = None, effort["max_tokens"]
+        if has_images:
+            model = settings.nvidia_vision_model
+        elif level == "high" and settings.nvidia_reasoning_model:
+            model, max_tokens = settings.nvidia_reasoning_model, REASONING_MODEL_MAX_TOKENS
+
+        if has_images:
+            # Several vision models on the catalog reject a separate system
+            # message alongside image parts: fold the instructions into the
+            # text part instead.
+            content[0]["text"] = f"{system}\n\n{content[0]['text']}"
+            messages = [*_history_messages(history or []), {"role": "user", "content": content}]
+        else:
+            messages = [
+                {"role": "system", "content": system},
+                *_history_messages(history or []),
+                {"role": "user", "content": content},
+            ]
+        answer = nvidia.chat(messages, max_tokens=max_tokens, model=model, thinking=effort["thinking"])
         if not answer:
             answer = "The model returned an empty response. Please try again."
     except Exception:
-        logger.exception("Gemini call failed for question=%r", question)
+        logger.exception("NVIDIA chat call failed for question=%r", question)
         answer = "The AI service is temporarily unavailable. Please try again shortly."
 
     sources = [

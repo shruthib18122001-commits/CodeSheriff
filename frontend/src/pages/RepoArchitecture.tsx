@@ -11,6 +11,7 @@ import {
   type ArchitectureNode,
   type DriftItem,
 } from "../lib/api";
+import { useRepoInfo } from "../lib/useRepo";
 
 function layoutNodes(nodes: ArchitectureNode[]): Node[] {
   // No layout engine dependency (dagre etc.) -- a simple grid is enough
@@ -33,6 +34,8 @@ function layoutNodes(nodes: ArchitectureNode[]): Node[] {
 
 function RepoArchitecture() {
   const { repoId } = useParams<{ repoId: string }>();
+  const { repo } = useRepoInfo(repoId);
+  const repoRole = repo?.role;
   const [graph, setGraph] = useState<ArchitectureGraph | null>(null);
   const [drifts, setDrifts] = useState<DriftItem[]>([]);
   const [selectedNode, setSelectedNode] = useState<ArchitectureNode | null>(null);
@@ -89,7 +92,7 @@ function RepoArchitecture() {
       <div className="main-panel">
         <div className="main-panel-header">
           <h2>Architecture map</h2>
-          <RepoTabs active="architecture" />
+          <RepoTabs active="architecture" role={repoRole} />
           <button className="btn btn-outline btn-sm" onClick={load} disabled={loading}>
             {loading ? "Refreshing…" : "Refresh"}
           </button>

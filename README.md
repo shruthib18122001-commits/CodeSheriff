@@ -1,24 +1,49 @@
 # CodeSheriff
 
-AI-powered codebase intelligence platform. Connect a GitHub repo and ask
-natural-language questions about it — where auth is handled, what would
-break if you change a schema, how a service handles errors.
+AI-powered onboarding for engineering teams. Connect your team's GitHub repo
+and CodeSheriff turns it into a hands-on training program for new hires: a
+learning path generated from the real code, lessons with quizzes and exercises,
+an AI mentor that answers questions with file/line citations, and a dashboard
+for the mentor to track every new hire's progress.
+
+## How a team uses it
+
+1. **Mentor connects the repo** ("+ Connect"). CodeSheriff clones, parses and
+   embeds it.
+2. **Mentor adds team notes** (Team tab): setup steps, conventions, review
+   process, who owns what. These are shown to hires and fed into every AI answer
+   and lesson.
+3. **Mentor generates the learning path** (Learn tab) and **creates an invite
+   code** (Team tab).
+4. **New hires sign in with GitHub, click "Join", and enter the code.** They
+   work through the lessons, do the exercises, take the quizzes, and ask the AI
+   mentor anything along the way.
+5. **Mentor tracks progress** on the Team tab: lessons completed, quiz scores,
+   where hires struggle, and the questions they're asking (often a sign of
+   missing docs).
 
 ## Features
 
-- **Codebase Q&A** — grounded, cited answers to natural-language questions about a
-  connected repo. Adjustable reasoning effort (Low / Medium / High) per question,
-  and you can paste an image or attach files (screenshots, logs, etc.) alongside
-  your question for extra context.
-- **Architecture map** — an interactive dependency graph of a repo's modules,
-  generated from the indexed source.
-- **Drift detection** — flags places where a repo's README/docs claim something
-  the actual code no longer reflects.
-- **Community** — a lightweight discussion thread per repo. Anyone who connects
-  the same GitHub repo lands in the same shared thread, so people working on or
-  exploring the same open-source project can ask each other questions.
-- **Billing** — Free / Pro / Team plans (Stripe), gating connected-repo count and
-  monthly query volume.
+- **Learning path** — modules and lessons ordered from fundamentals to core
+  flows to cross-cutting topics, generated from the indexed code. Each lesson
+  lists the real files to read (linked to GitHub), explains how that part of
+  the system works, and ends with a hands-on exercise and a quiz.
+- **Quizzes & progress** — quizzes are grounded in your codebase and graded
+  server-side. Passing (≥70%) completes the lesson; best scores are kept.
+- **Team / mentor dashboard** — invite codes, team onboarding notes, per-hire
+  progress, "where hires struggle" (lowest-scoring lessons), recent questions,
+  and re-indexing from the latest commit.
+- **Ask (codebase Q&A)** — grounded, cited answers (Markdown, clickable GitHub
+  links) with follow-up context, starter questions for newcomers, adjustable
+  effort (Low / Medium / High), and image or text-file attachments
+  (screenshots, logs, configs).
+- **Architecture map** — an interactive dependency graph of a repo's modules.
+- **Drift detection** — flags where the README claims something the code no
+  longer reflects.
+- **Community** — a discussion thread per GitHub repo, shared by everyone
+  learning it.
+- **Billing** — Free / Pro / Team plans (Stripe), gating connected-repo count
+  and monthly query volume. Joining a repo as a learner doesn't use a repo slot.
 
 ## Architecture
 
@@ -26,8 +51,10 @@ break if you change a schema, how a service handles errors.
 - **Backend**: FastAPI
 - **Database**: PostgreSQL + pgvector (semantic code search)
 - **Cache / queue**: Redis + RQ (background ingestion worker)
-- **AI**: tree-sitter (Python/JS/TS/TSX) for parsing; Gemini for embeddings
-  (`gemini-embedding-001`) and reasoning (`gemini-flash-latest`)
+- **AI**: tree-sitter (Python/JS/TS/TSX) for parsing; NVIDIA API Catalog
+  (OpenAI-compatible) for embeddings (`nvidia/nemotron-3.5-embed-1b`) and
+  generation (`nvidia/nemotron-3.5-lightning-30b-a3b`, plus
+  `nvidia/nemotron-3.5-super-vl-120b-a12b` for images)
 - **Billing**: Stripe (free / pro / team plans)
 
 See `docs/DECISIONS.md` for architecture decision log (start this today —
@@ -48,7 +75,7 @@ cd backend
 python3 -m venv venv
 source venv/bin/activate          # on Windows: venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env              # then fill in GitHub OAuth + GEMINI_API_KEY
+cp .env.example .env              # then fill in GitHub OAuth + NVIDIA_API_KEY
 alembic upgrade head
 uvicorn app.main:app --reload
 ```
@@ -83,14 +110,30 @@ App runs at http://localhost:5173
 3. Authorization callback URL: `http://localhost:8000/api/auth/github/callback`
 4. Copy the Client ID and Client Secret into `backend/.env`
 
-## Notes on the Gemini integration
+## NVIDIA API setup
 
-- `GEMINI_THINKING_LEVEL` in `.env` (`off` / `low` / `medium` / `high`) sets the
-  server-wide default reasoning effort; the chat UI's effort picker overrides it
-  per question.
-- Free-tier Gemini API keys can be capped at a very low daily request quota
-  (as low as 20/day for the chat model on some projects) — expect intermittent
-  502s under heavy local testing. Enabling billing on the Google Cloud project
-  removes this cap.
+1. Create a free key at https://build.nvidia.com (it starts with `nvapi-`) and
+   set `NVIDIA_API_KEY` in `backend/.env`.
+2. Models are configurable in `.env`: `NVIDIA_CHAT_MODEL`,
+   `NVIDIA_VISION_MODEL` (used only for image attachments),
+   `NVIDIA_EMBEDDING_MODEL`, and an optional `NVIDIA_REASONING_MODEL` used
+   only for "High" effort questions. Any model on the catalog works if it
+   supports chat completions; the embedding model must accept the
+   `dimensions` parameter (vectors are stored at 768 dims). NVIDIA retires
+   catalog models over time. If calls start failing with **HTTP 410 Gone**,
+   list the live models with
+   `curl -H "Authorization: Bearer $NVIDIA_API_KEY" https://integrate.api.nvidia.com/v1/models`
+   and update these settings.
+3. `DEFAULT_EFFORT` (`low` / `medium` / `high`) is the effort used when a request
+   doesn't pick one. Low turns the model's thinking off (fast). Medium and High
+   turn it on with a larger token budget, so they're slower but more thorough.
+4. The free tier is rate-limited per minute. Ingesting a large repo retries
+   on 429s automatically, but it can take a while.
 
+### Upgrading from the Gemini version
 
+Run `alembic upgrade head`. Migration `0003` adds the onboarding tables, and
+`0004` clears the old Gemini embeddings: they're in a different vector
+space, so they'd return wrong matches. Then open each repo's **Team** tab
+and click **Re-index from latest commit**. You can delete `GEMINI_API_KEY`
+from `.env`. It's ignored if left in.

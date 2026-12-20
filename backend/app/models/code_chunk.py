@@ -7,7 +7,8 @@ from pgvector.sqlalchemy import Vector
 
 from app.db.session import Base
 
-# models/text-embedding-004 (Gemini) produces 768-dim vectors. If you swap
+# Embeddings are requested at 768 dims (NVIDIA embedding model, Matryoshka
+# `dimensions` param -- see app/services/nvidia.py). If you swap
 # embedding models later, this dimension must match or the column needs migrating.
 EMBEDDING_DIM = 768
 

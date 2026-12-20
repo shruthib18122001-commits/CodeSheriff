@@ -16,13 +16,23 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60 * 24  # 1 day
 
-    # LLM provider (Gemini: generation + embeddings)
-    gemini_api_key: str = ""
-    # "off" | "low" | "medium" | "high" -- thinking tokens draw from the same
-    # max_output_tokens budget as the visible answer, so raising this without
-    # enough headroom can silently truncate JSON-extraction responses (see
-    # app/services/llm.py::_generation_config).
-    gemini_thinking_level: str = "off"
+    # LLM provider: NVIDIA API Catalog (build.nvidia.com), which exposes an
+    # OpenAI-compatible API. Generation + embeddings both go through it.
+    nvidia_api_key: str = ""
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    # The catalog retires models over time (calls then fail with HTTP 410):
+    # list what's currently live with GET {nvidia_base_url}/models.
+    nvidia_chat_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    # Optional: a bigger model used only for "high" effort questions, e.g.
+    # nvidia/nemotron-3-ultra-550b-a55b. Empty = nvidia_chat_model for all.
+    nvidia_reasoning_model: str = ""
+    # Used only when a question has image attachments.
+    nvidia_vision_model: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    # Must support the `dimensions` parameter so vectors fit the 768-dim
+    # pgvector column (see app/models/code_chunk.py::EMBEDDING_DIM).
+    nvidia_embedding_model: str = "nvidia/nemotron-3.5-embed-1b"
+    # "low" | "medium" | "high" -- used when a request doesn't pick an effort.
+    default_effort: str = "low"
 
     # Stripe
     stripe_secret_key: str = ""
@@ -33,6 +43,9 @@ class Settings(BaseSettings):
 
     class Config:
         env_file = ".env"
+        # Tolerate leftover keys from older setups (e.g. GEMINI_API_KEY)
+        # instead of refusing to start.
+        extra = "ignore"
 
 
 settings = Settings()

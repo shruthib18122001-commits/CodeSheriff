@@ -3,9 +3,11 @@ import { useParams } from "react-router-dom";
 import RepoTabs from "../components/RepoTabs";
 import Sidebar from "../components/Sidebar";
 import { createCommunityPost, fetchCommunityPosts, type CommunityPost } from "../lib/api";
+import { useRepoInfo } from "../lib/useRepo";
 
 function RepoCommunity() {
   const { repoId } = useParams<{ repoId: string }>();
+  const { repo } = useRepoInfo(repoId);
   const [posts, setPosts] = useState<CommunityPost[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -51,12 +53,12 @@ function RepoCommunity() {
       <Sidebar activeRepoId={repoId} linkTo="community" />
       <div className="main-panel">
         <div className="main-panel-header">
-          <h2>Community</h2>
-          <RepoTabs active="community" />
+          <h2>{repo ? `${repo.github_full_name} · Community` : "Community"}</h2>
+          <RepoTabs active="community" role={repo?.role} />
         </div>
         <div className="main-panel-body">
           <p style={{ color: "var(--color-text-dim)", fontSize: 13, margin: "0 0 16px" }}>
-            Ask questions and share notes with everyone else exploring this repo in CodeSheriff.
+            Ask questions and share notes with your teammates and everyone else learning this repo in CodeSheriff.
           </p>
 
           <div className="community-composer">

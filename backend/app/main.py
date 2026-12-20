@@ -3,9 +3,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 import sqlalchemy
 
-from app.api import auth, repos, query, billing, community
+from app.api import auth, repos, query, billing, community, onboarding as onboarding_api
+from app.core.config import settings
 from app.db.session import engine, Base
-from app.models import user, repo, code_chunk, query_history, community_post
+from app.models import user, repo, code_chunk, query_history, community_post, onboarding
 
 
 @asynccontextmanager
@@ -19,16 +20,16 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="CodeSheriff API",
-    description="AI-powered codebase intelligence platform",
+    description="AI-powered codebase onboarding and intelligence platform",
     version="0.1.0",
     lifespan=lifespan,
 )
 
-# Allow the React dev server to talk to this API during local development.
-# Tighten allow_origins before deploying to production.
+# Allow the React dev server (local) and the deployed frontend origin
+# (FRONTEND_BASE_URL) to talk to this API.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=sorted({"http://localhost:5173", settings.frontend_base_url.rstrip("/")}),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -39,6 +40,7 @@ app.include_router(repos.router, prefix="/api/repos", tags=["repos"])
 app.include_router(query.router, prefix="/api/query", tags=["query"])
 app.include_router(billing.router, prefix="/api/billing", tags=["billing"])
 app.include_router(community.router, prefix="/api/community", tags=["community"])
+app.include_router(onboarding_api.router, prefix="/api/onboarding", tags=["onboarding"])
 
 
 @app.get("/health")

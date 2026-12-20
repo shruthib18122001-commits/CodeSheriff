@@ -1,0 +1,16 @@
+# SITE_ADDRESS is the public hostname (e.g. myapp.eastus.cloudapp.azure.com).
+# Caddy obtains and renews a Let's Encrypt certificate for it automatically.
+{$SITE_ADDRESS} {
+	encode gzip
+
+	handle /api/* {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		root * /srv
+		# SPA fallback so react-router routes survive a page refresh.
+		try_files {path} /index.html
+		file_server
+	}
+}

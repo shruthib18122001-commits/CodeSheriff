@@ -19,7 +19,7 @@ def test_ask_question_happy_path(make_user, make_repo, fake_db, monkeypatch):
     monkeypatch.setattr("app.api.query.search_chunks", lambda db, repo_id, emb, top_k=8: [fake_chunk])
     monkeypatch.setattr(
         "app.api.query.ask_codebase",
-        lambda question, chunks, thinking_level=None, attachments=None: {
+        lambda question, chunks, thinking_level=None, attachments=None, history=None, team_notes=None: {
             "answer": "It's in app.py",
             "sources": [{"file_path": "app.py", "start_line": 1, "end_line": 5, "symbol_name": "foo"}],
         },
@@ -122,7 +122,7 @@ def test_ask_question_persists_query_history(make_user, make_repo, fake_db, monk
     monkeypatch.setattr("app.api.query.search_chunks", lambda db, repo_id, emb, top_k=8: [])
     monkeypatch.setattr(
         "app.api.query.ask_codebase",
-        lambda question, chunks, thinking_level=None, attachments=None: {"answer": "no relevant code found", "sources": []},
+        lambda question, chunks, thinking_level=None, attachments=None, history=None, team_notes=None: {"answer": "no relevant code found", "sources": []},
     )
 
     payload = AskRequest(repo_id=repo.id, question="Anything?")

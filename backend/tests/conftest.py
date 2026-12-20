@@ -44,6 +44,8 @@ def make_repo():
             default_branch="main",
             index_status=index_status,
             last_indexed_commit_sha=None,
+            invite_code=None,
+            onboarding_notes=None,
         )
         defaults.update(overrides)
         return SimpleNamespace(**defaults)

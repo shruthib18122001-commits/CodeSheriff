@@ -8,37 +8,18 @@ rows fill in, per the project's ingestion-order constraint.
 from __future__ import annotations
 
 import logging
-import time
-from typing import Optional
 
 import sqlalchemy
-from google import genai
-from google.genai import errors as genai_errors
-from google.genai import types
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.models.code_chunk import CodeChunk
+from app.services import nvidia
 
 logger = logging.getLogger(__name__)
 
-EMBEDDING_MODEL = "models/gemini-embedding-001"
-EMBEDDING_DIM = 768  # must match CodeChunk.embedding's pgvector column
-BATCH_SIZE = 100
-
-# The free tier allows very few embed_content requests per minute; a repo
-# with more than one batch's worth of chunks reliably hits 429s otherwise.
-MAX_RATE_LIMIT_RETRIES = 5
-DEFAULT_RETRY_DELAY_SECONDS = 30
-
-_client: Optional[genai.Client] = None
-
-
-def _get_client() -> genai.Client:
-    global _client
-    if _client is None:
-        _client = genai.Client(api_key=settings.gemini_api_key)
-    return _client
+# NVIDIA's hosted embedding endpoint caps batch size well below Gemini's;
+# 50 stays comfortably under it.
+BATCH_SIZE = 50
 
 
 def embed_repo_chunks(db: Session, repo_id) -> None:
@@ -73,36 +54,9 @@ def embed_repo_chunks(db: Session, repo_id) -> None:
 
 
 def _embed_batch(texts: list[str]) -> list[list[float]]:
-    # The embeddings API rejects empty strings; blank chunks (rare, but
-    # possible for near-empty files) get a single space.
-    safe_texts = [t if t and t.strip() else " " for t in texts]
-    client = _get_client()
-    config = types.EmbedContentConfig(output_dimensionality=EMBEDDING_DIM)
-
-    for attempt in range(1, MAX_RATE_LIMIT_RETRIES + 1):
-        try:
-            response = client.models.embed_content(model=EMBEDDING_MODEL, contents=safe_texts, config=config)
-            return [item.values for item in response.embeddings]
-        except genai_errors.ClientError as e:
-            if e.code != 429 or attempt == MAX_RATE_LIMIT_RETRIES:
-                raise
-            delay = _retry_delay_seconds(e) or DEFAULT_RETRY_DELAY_SECONDS
-            logger.warning(
-                "Gemini embedding rate-limited, retrying in %ss (attempt %d/%d)",
-                delay, attempt, MAX_RATE_LIMIT_RETRIES,
-            )
-            time.sleep(delay)
-
-
-def _retry_delay_seconds(error: genai_errors.ClientError) -> Optional[float]:
-    """Pulls the server-suggested retry delay (e.g. "38s") out of a 429's details, if present."""
-    try:
-        for detail in error.details.get("error", {}).get("details", []):
-            if detail.get("@type", "").endswith("RetryInfo"):
-                return float(detail["retryDelay"].rstrip("s"))
-    except (AttributeError, KeyError, ValueError, TypeError):
-        pass
-    return None
+    # Indexed code is the "passage" side of NVIDIA's asymmetric retrieval
+    # embedder; questions are embedded as "query" (see llm.embed_text).
+    return nvidia.embed(texts, input_type="passage")
 
 
 def _create_hnsw_index(db: Session) -> None:

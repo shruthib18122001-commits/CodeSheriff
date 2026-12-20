@@ -3,22 +3,23 @@ import uuid
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core.access import get_accessible_repo
 from app.core.deps import get_current_user
 from app.db.session import get_db
 from app.models.query_history import QueryHistory
-from app.models.repo import IndexStatus, Repo
+from app.models.repo import IndexStatus
 from app.models.user import User
 from app.services.billing import check_query_limit
-from app.services.llm import ask_codebase, embed_text, search_chunks
+from app.services.llm import ask_codebase, embed_text, is_supported_attachment, search_chunks
 
 router = APIRouter()
 
-# Comfortably under Gemini's ~20MB inline-request ceiling once base64 overhead
-# (~4/3x) and the rest of the prompt are accounted for.
-MAX_ATTACHMENTS_BYTES = 15 * 1024 * 1024
+# NVIDIA's hosted endpoints reject very large request bodies; images are
+# sent inline as base64 data URLs (~4/3x overhead), so keep the total modest.
+MAX_ATTACHMENTS_BYTES = 8 * 1024 * 1024
 
 
 class Attachment(BaseModel):
@@ -27,12 +28,20 @@ class Attachment(BaseModel):
     data: str  # base64-encoded file contents
 
 
+class HistoryTurn(BaseModel):
+    question: str
+    answer: str
+
+
 class AskRequest(BaseModel):
     repo_id: uuid.UUID
     question: str
-    # None = use the server-configured default (GEMINI_THINKING_LEVEL).
+    # None = use the server-configured default (DEFAULT_EFFORT).
     thinking_level: Optional[Literal["low", "medium", "high"]] = None
     attachments: list[Attachment] = []
+    # Earlier turns of this conversation, oldest first, so follow-ups like
+    # "and where is that called from?" make sense. Trimmed in llm.py.
+    history: list[HistoryTurn] = Field(default_factory=list, max_length=20)
 
 
 class SourceResponse(BaseModel):
@@ -55,19 +64,13 @@ def ask_question(
 ):
     """
     1. Enforce the plan's monthly query limit.
-    2. Verify the repo belongs to the caller and has finished indexing.
+    2. Verify the caller owns or has joined the repo, and it has finished indexing.
     3. Embed the question, retrieve the top-k relevant chunks, ask the LLM.
     4. Record usage (queries_this_month) and persist to query history.
     """
     check_query_limit(current_user)
 
-    repo = (
-        db.query(Repo)
-        .filter(Repo.id == payload.repo_id, Repo.owner_id == current_user.id)
-        .first()
-    )
-    if repo is None:
-        raise HTTPException(status_code=404, detail="Repo not found")
+    repo = get_accessible_repo(payload.repo_id, current_user, db)
     if repo.index_status != IndexStatus.ready:
         raise HTTPException(
             status_code=409,
@@ -80,9 +83,15 @@ def ask_question(
     total_bytes = 0
     for a in payload.attachments:
         try:
-            total_bytes += len(base64.b64decode(a.data, validate=True))
+            raw = base64.b64decode(a.data, validate=True)
         except (ValueError, TypeError):
             raise HTTPException(status_code=422, detail=f"Attachment '{a.filename}' is not valid base64 data")
+        if not is_supported_attachment(a.mime_type, raw):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Attachment '{a.filename}' ({a.mime_type}) isn't supported. Attach images or text files (logs, code, JSON...).",
+            )
+        total_bytes += len(raw)
     if total_bytes > MAX_ATTACHMENTS_BYTES:
         raise HTTPException(
             status_code=422,
@@ -96,6 +105,8 @@ def ask_question(
         chunks,
         thinking_level=payload.thinking_level,
         attachments=[a.model_dump() for a in payload.attachments],
+        history=[t.model_dump() for t in payload.history],
+        team_notes=repo.onboarding_notes,
     )
 
     current_user.queries_this_month += 1

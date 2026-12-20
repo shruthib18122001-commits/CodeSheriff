@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { askQuestion, type Attachment, type Source, type ThinkingLevel } from "./api";
+import { askQuestion, type Attachment, type HistoryTurn, type Source, type ThinkingLevel } from "./api";
 
 export interface ChatMessage {
   id: string;
@@ -28,6 +28,12 @@ export function useChat(repoId: string) {
       const trimmed = question.trim();
       if (!trimmed) return;
 
+      // Earlier answered turns give the model context for follow-ups.
+      const history: HistoryTurn[] = messages
+        .filter((m) => m.answer && !m.error)
+        .slice(-6)
+        .map((m) => ({ question: m.question, answer: m.answer! }));
+
       const id = makeId();
       setMessages((prev) => [
         ...prev,
@@ -36,7 +42,7 @@ export function useChat(repoId: string) {
       setSending(true);
 
       try {
-        const result = await askQuestion(repoId, trimmed, thinkingLevel, attachments);
+        const result = await askQuestion(repoId, trimmed, thinkingLevel, attachments, history);
         setMessages((prev) =>
           prev.map((m) =>
             m.id === id ? { ...m, answer: result.answer, sources: result.sources, loading: false } : m
@@ -52,8 +58,10 @@ export function useChat(repoId: string) {
         setSending(false);
       }
     },
-    [repoId]
+    [repoId, messages]
   );
 
-  return { messages, send, sending, answeredCount };
+  const clear = useCallback(() => setMessages([]), []);
+
+  return { messages, send, sending, answeredCount, clear };
 }

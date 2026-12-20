@@ -5,10 +5,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core.access import get_accessible_repo
 from app.core.deps import get_current_user
 from app.db.session import get_db
 from app.models.community_post import CommunityPost
-from app.models.repo import Repo
 from app.models.user import User
 
 router = APIRouter()
@@ -28,13 +28,6 @@ class PostResponse(BaseModel):
     author_avatar_url: str | None = None
 
 
-def _get_owned_repo(repo_id: uuid.UUID, current_user: User, db: Session) -> Repo:
-    repo = db.query(Repo).filter(Repo.id == repo_id, Repo.owner_id == current_user.id).first()
-    if repo is None:
-        raise HTTPException(status_code=404, detail="Repo not found")
-    return repo
-
-
 @router.get("/{repo_id}/posts", response_model=list[PostResponse])
 def list_posts(
     repo_id: uuid.UUID,
@@ -46,7 +39,7 @@ def list_posts(
     this same GitHub repo connected -- regardless of their own separate
     Repo row -- sees and posts into one shared thread.
     """
-    repo = _get_owned_repo(repo_id, current_user, db)
+    repo = get_accessible_repo(repo_id, current_user, db)
     rows = (
         db.query(CommunityPost, User)
         .join(User, User.id == CommunityPost.author_id)
@@ -77,7 +70,7 @@ def create_post(
     if not payload.content.strip():
         raise HTTPException(status_code=422, detail="Post content cannot be blank")
 
-    repo = _get_owned_repo(repo_id, current_user, db)
+    repo = get_accessible_repo(repo_id, current_user, db)
 
     post = CommunityPost(
         author_id=current_user.id,

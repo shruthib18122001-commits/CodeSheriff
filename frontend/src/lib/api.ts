@@ -2,7 +2,9 @@ import axios from "axios";
 import { getToken } from "./auth";
 
 export const api = axios.create({
-  baseURL: "http://localhost:8000/api",
+  // Production builds set VITE_API_URL (e.g. "/api" behind Caddy); local dev
+  // falls back to the uvicorn dev server.
+  baseURL: import.meta.env.VITE_API_URL ?? "http://localhost:8000/api",
 });
 
 // Attach the JWT (stored after GitHub OAuth login) to every request.
@@ -14,10 +16,27 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+export type RepoRole = "owner" | "learner";
+
 export interface Repo {
   id: string;
   github_full_name: string;
   index_status: "pending" | "cloning" | "parsing" | "embedding" | "ready" | "failed";
+  /** owner = connected it (mentor); learner = joined with an invite code. */
+  role: RepoRole;
+  default_branch: string;
+}
+
+/** Link to a file (optionally a line range) on GitHub, for source chips and key files. */
+export function githubFileUrl(repo: Pick<Repo, "github_full_name" | "default_branch">, path: string, start?: number, end?: number): string {
+  const lines = start ? `#L${start}${end && end !== start ? `-L${end}` : ""}` : "";
+  return `https://github.com/${repo.github_full_name}/blob/${repo.default_branch || "main"}/${path}${lines}`;
+}
+
+/** Pulls FastAPI's `detail` message out of an axios error. */
+export function errorDetail(e: unknown, fallback: string): string {
+  const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+  return typeof detail === "string" && detail ? detail : fallback;
 }
 
 export interface RepoStatus {
@@ -95,6 +114,11 @@ export async function deleteRepo(repoId: string): Promise<void> {
   await api.delete(`/repos/${repoId}`);
 }
 
+export async function reindexRepo(repoId: string): Promise<Repo> {
+  const { data } = await api.post<Repo>(`/repos/${repoId}/reindex`);
+  return data;
+}
+
 export async function fetchRepoStatus(repoId: string): Promise<RepoStatus> {
   const { data } = await api.get<RepoStatus>(`/repos/${repoId}/status`);
   return data;
@@ -118,17 +142,24 @@ export interface Attachment {
   data: string; // base64-encoded file contents, no data: URL prefix
 }
 
+export interface HistoryTurn {
+  question: string;
+  answer: string;
+}
+
 export async function askQuestion(
   repoId: string,
   question: string,
   thinkingLevel?: ThinkingLevel,
-  attachments?: Attachment[]
+  attachments?: Attachment[],
+  history?: HistoryTurn[]
 ): Promise<AskResponse> {
   const { data } = await api.post<AskResponse>("/query/ask", {
     repo_id: repoId,
     question,
     thinking_level: thinkingLevel,
     attachments,
+    history,
   });
   return data;
 }
@@ -159,4 +190,139 @@ export async function createCommunityPost(repoId: string, content: string): Prom
 export async function startCheckout(plan: "pro" | "team"): Promise<string> {
   const { data } = await api.post<{ checkout_url: string }>("/billing/checkout", { plan });
   return data.checkout_url;
+}
+
+// ---------- Onboarding (learning path, lessons, quizzes, team) ----------
+
+export interface LessonSummary {
+  id: string;
+  title: string;
+  summary: string;
+  objectives: string[];
+  key_files: string[];
+  exercise: string;
+  completed: boolean;
+  quiz_score: number | null;
+  quiz_total: number | null;
+}
+
+export interface ModuleSummary {
+  id: string;
+  title: string;
+  summary: string;
+  lessons: LessonSummary[];
+}
+
+export interface LearningPathResponse {
+  status: "ready" | "not_generated";
+  role: RepoRole;
+  repo_status: Repo["index_status"];
+  notes: string | null;
+  can_generate: boolean;
+  path: {
+    id: string;
+    overview: string;
+    generated_at: string | null;
+    commit_sha: string | null;
+    modules: ModuleSummary[];
+  } | null;
+  completed_count: number;
+  lesson_count: number;
+}
+
+export interface LessonDetail {
+  lesson: LessonSummary;
+  module_title: string;
+  explanation: string;
+  key_points: string[];
+  quiz: { question: string; options: string[] }[];
+  sources: Source[];
+}
+
+export interface QuizResult {
+  score: number;
+  total: number;
+  passed: boolean;
+  best_score: number;
+  completed: boolean;
+  results: { correct: boolean; selected_index: number | null; answer_index: number; explanation: string }[];
+}
+
+export interface TeamMember {
+  user_id: string;
+  username: string;
+  avatar_url: string | null;
+  joined_at: string | null;
+  completed_count: number;
+  lesson_count: number;
+  quiz_score: number;
+  quiz_total: number;
+  questions_asked: number;
+  last_active: string | null;
+}
+
+export interface TeamInfo {
+  invite_code: string | null;
+  notes: string | null;
+  repo_status: Repo["index_status"];
+  has_path: boolean;
+  lesson_count: number;
+  members: TeamMember[];
+  lesson_stats: { lesson_id: string; title: string; completed_count: number; attempts: number; average_score_pct: number | null }[];
+  recent_questions: { username: string; question: string; created_at: string | null }[];
+}
+
+export async function fetchLearningPath(repoId: string): Promise<LearningPathResponse> {
+  const { data } = await api.get<LearningPathResponse>(`/onboarding/${repoId}/path`);
+  return data;
+}
+
+export async function generateLearningPath(repoId: string, force = false): Promise<LearningPathResponse> {
+  const { data } = await api.post<LearningPathResponse>(`/onboarding/${repoId}/path/generate`, null, {
+    params: force ? { force: true } : undefined,
+  });
+  return data;
+}
+
+export async function fetchLesson(repoId: string, lessonId: string): Promise<LessonDetail> {
+  const { data } = await api.get<LessonDetail>(`/onboarding/${repoId}/lessons/${lessonId}`);
+  return data;
+}
+
+export async function submitQuiz(repoId: string, lessonId: string, answers: (number | null)[]): Promise<QuizResult> {
+  const { data } = await api.post<QuizResult>(`/onboarding/${repoId}/lessons/${lessonId}/quiz`, { answers });
+  return data;
+}
+
+export async function setLessonComplete(repoId: string, lessonId: string, completed: boolean): Promise<LessonSummary> {
+  const { data } = await api.post<LessonSummary>(`/onboarding/${repoId}/lessons/${lessonId}/progress`, { completed });
+  return data;
+}
+
+export async function joinRepo(inviteCode: string): Promise<Repo> {
+  const { data } = await api.post<Repo>("/onboarding/join", { invite_code: inviteCode });
+  return data;
+}
+
+export async function leaveRepo(repoId: string): Promise<void> {
+  await api.delete(`/onboarding/${repoId}/membership`);
+}
+
+export async function fetchTeam(repoId: string): Promise<TeamInfo> {
+  const { data } = await api.get<TeamInfo>(`/onboarding/${repoId}/team`);
+  return data;
+}
+
+export async function rotateInvite(repoId: string): Promise<string | null> {
+  const { data } = await api.post<{ invite_code: string | null }>(`/onboarding/${repoId}/invite`);
+  return data.invite_code;
+}
+
+export async function disableInvite(repoId: string): Promise<void> {
+  await api.delete(`/onboarding/${repoId}/invite`);
+}
+
+export async function saveOnboardingNotes(repoId: string, notes: string): Promise<string | null> {
+  const { data } = await api.put<{ notes: string | null }>(`/onboarding/${repoId}/notes`, { notes });
+  return data.notes;
 }

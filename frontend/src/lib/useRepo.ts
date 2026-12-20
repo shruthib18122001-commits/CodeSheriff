@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { connectRepo, deleteRepo, fetchRepoStatus, fetchRepos, type Repo } from "./api";
+import { connectRepo, deleteRepo, fetchRepoStatus, fetchRepos, joinRepo, leaveRepo, type Repo } from "./api";
 
 const TERMINAL_STATUSES = new Set(["ready", "failed"]);
 
@@ -73,10 +73,66 @@ export function useRepos() {
     [pollStatus]
   );
 
-  const remove = useCallback(async (repoId: string) => {
-    await deleteRepo(repoId);
-    setRepos((prev) => prev.filter((r) => r.id !== repoId));
+  const join = useCallback(
+    async (inviteCode: string) => {
+      const repo = await joinRepo(inviteCode);
+      setRepos((prev) => (prev.some((r) => r.id === repo.id) ? prev : [...prev, repo]));
+      pollStatus(repo.id);
+      return repo;
+    },
+    [pollStatus]
+  );
+
+  /** Owners delete the repo for everyone; learners just leave it. */
+  const remove = useCallback(async (repo: Repo) => {
+    if (repo.role === "owner") await deleteRepo(repo.id);
+    else await leaveRepo(repo.id);
+    setRepos((prev) => prev.filter((r) => r.id !== repo.id));
   }, []);
 
-  return { repos, loading, error, connect, remove, reload: load };
+  return { repos, loading, error, connect, join, remove, reload: load };
+}
+
+/**
+ * Loads one repo (with the caller's role) and keeps its index status fresh
+ * every 3s while it's still indexing. Pages use this for their header,
+ * role-dependent controls and "not ready yet" states.
+ */
+export function useRepoInfo(repoId: string | undefined) {
+  const [repo, setRepo] = useState<Repo | null>(null);
+  const [notFound, setNotFound] = useState(false);
+
+  const refresh = useCallback(async () => {
+    if (!repoId) return;
+    try {
+      const repos = await fetchRepos();
+      const match = repos.find((r) => r.id === repoId) ?? null;
+      setRepo(match);
+      setNotFound(match === null);
+    } catch {
+      // transient network hiccup -- keep the last known state
+    }
+  }, [repoId]);
+
+  useEffect(() => {
+    setRepo(null);
+    setNotFound(false);
+    refresh();
+  }, [refresh]);
+
+  const status = repo?.index_status;
+  useEffect(() => {
+    if (!repoId || !status || TERMINAL_STATUSES.has(status)) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const s = await fetchRepoStatus(repoId);
+        setRepo((prev) => (prev ? { ...prev, index_status: s.index_status } : prev));
+      } catch {
+        // ignore; next tick retries
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [repoId, status]);
+
+  return { repo, notFound, refresh, setRepo };
 }

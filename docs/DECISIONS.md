@@ -187,3 +187,65 @@ generates or in real query behavior (e.g. a wrong `filter()` condition
 that happens to still return the mocked value). That class of bug needs
 a real Postgres+pgvector integration test suite, which this repo doesn't
 have yet.
+
+## [2026-12-13] NVIDIA API Catalog instead of Gemini
+
+**Choice:** All generation and embeddings go through NVIDIA's hosted API
+(`https://integrate.api.nvidia.com/v1`) via the official `openai` SDK, in
+one module (`app/services/nvidia.py`). Defaults: `nvidia/nemotron-3.5-lightning-30b-a3b`
+for chat, `nvidia/nemotron-3.5-super-vl-120b-a12b` for questions with images,
+`nvidia/nemotron-3.5-embed-1b` for embeddings. Every model is an env var.
+The catalog retires models (Llama 3.3 70B went end-of-life 2026-08-26 and
+now returns HTTP 410), so these defaults will need updating periodically.
+**Why:** The endpoint is OpenAI-compatible, so one small wrapper replaces
+the Gemini SDK, and swapping models is a config change rather than a code change.
+**Details that matter:**
+- The embedder is asymmetric: code is embedded with `input_type="passage"`,
+  questions with `input_type="query"`. Mixing them up silently wrecks retrieval.
+- We request `dimensions=768` so vectors still fit the existing pgvector
+  column, and fail loudly if a configured model returns another size.
+- Nemotron 3.5 models think by default, and those reasoning tokens use up
+  `max_tokens`. With a 1,200-token budget, a quiz prompt came back
+  completely empty. We send `chat_template_kwargs: {enable_thinking: ...}`
+  (the `/no_think` system prompt did NOT work on the lightning model):
+  thinking stays off for Low effort and for every JSON-producing feature,
+  and is on for Medium and High with 6k and 10k budgets. If a model
+  rejects the kwarg, the call is retried once without it. Inline `<think>`
+  blocks are still stripped.
+- Gemini read PDFs natively; the NVIDIA chat endpoint doesn't. Attachments
+  are now limited to images (sent to the vision model) and text files
+  (inlined), and anything else is rejected with a 422.
+**Tradeoff:** Old Gemini vectors are meaningless next to NVIDIA query
+vectors, even at the same dimension. Migration 0004 clears them, and each
+repo must be re-indexed (Team tab → "Re-index") before Q&A works again.
+
+## [2026-12-13] Team onboarding model: owner = mentor, invite-code learners
+
+**Choice:** A repo's owner (whoever connected it) acts as mentor. New
+hires join with an 8-character invite code and become `repo_members`
+(learners) who can read everything (Learn, Ask, Architecture, Community)
+but can't delete, re-index, or manage invites and notes. Access checks
+live in one place (`app/core/access.py`). Strangers get a 404, not a 403.
+**Why:** It's the smallest change that lets a company onboard people
+onto one shared index. Hires don't need their own repo slot or GitHub
+access to the clone, and there's no organization/tenant model to build yet.
+**Tradeoff:** One mentor per repo. Learners' Q&A still counts against
+their *own* plan's monthly query limit, not the owner's. If companies
+buy the Team plan for their hires, billing should move to the repo owner.
+
+## [2026-12-13] Two-step curriculum generation, cached in Postgres
+
+**Choice:** The learning path is one LLM call over a compact repo digest
+(README, team notes, file list, symbols) that returns an outline only.
+Each lesson's explanation and quiz is generated lazily on first open,
+grounded in that lesson's key files plus semantic search, then cached
+in `lesson_contents` and shared by every learner.
+**Why:** One giant call would produce a huge JSON response that open
+models often truncate or malform. Small calls parse reliably, and lazy
+generation means unopened lessons cost nothing. All model output is
+validated server-side: invented file paths are dropped and quiz answers
+are range-checked. Quiz answers never reach the browser until graded.
+**Tradeoff:** Opening a lesson for the first time takes a few seconds
+to a minute. Regenerating the path deletes the old one, and its lesson
+content and everyone's progress go with it (ON DELETE CASCADE),
+because lesson ids aren't stable across regenerations. The UI warns before doing this.

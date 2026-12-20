@@ -14,11 +14,7 @@ def test_embed_repo_chunks_batches_embeds_and_builds_index(fake_db, monkeypatch)
     chunks = [make_chunk(f"chunk {i}") for i in range(3)]
     fake_db.query.return_value.filter.return_value.all.return_value = chunks
 
-    fake_client = MagicMock()
-    fake_client.models.embed_content.return_value = MagicMock(
-        embeddings=[MagicMock(values=[float(i)]) for i in range(3)]
-    )
-    monkeypatch.setattr(embedder, "_get_client", lambda: fake_client)
+    monkeypatch.setattr(embedder, "_embed_batch", lambda texts: [[float(i)] for i in range(len(texts))])
 
     embedder.embed_repo_chunks(fake_db, "repo-1")
 
@@ -42,7 +38,7 @@ def test_embed_repo_chunks_skips_failed_batch_without_raising(fake_db, monkeypat
     fake_db.query.return_value.filter.return_value.all.return_value = chunks
 
     def boom(texts):
-        raise RuntimeError("gemini is down")
+        raise RuntimeError("nvidia is down")
 
     monkeypatch.setattr(embedder, "_embed_batch", boom)
 
@@ -52,12 +48,10 @@ def test_embed_repo_chunks_skips_failed_batch_without_raising(fake_db, monkeypat
     assert chunks[0].embedding is None
 
 
-def test_embed_batch_substitutes_blank_chunks(monkeypatch):
-    fake_client = MagicMock()
-    fake_client.models.embed_content.return_value = MagicMock(embeddings=[MagicMock(values=[1.0])])
-    monkeypatch.setattr(embedder, "_get_client", lambda: fake_client)
+def test_embed_batch_embeds_code_as_passages(monkeypatch):
+    embed = MagicMock(return_value=[[1.0]])
+    monkeypatch.setattr(embedder.nvidia, "embed", embed)
 
-    embedder._embed_batch([""])
+    embedder._embed_batch(["def foo(): pass"])
 
-    _, kwargs = fake_client.models.embed_content.call_args
-    assert kwargs["contents"] == [" "]
+    embed.assert_called_once_with(["def foo(): pass"], input_type="passage")

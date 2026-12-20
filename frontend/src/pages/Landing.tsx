@@ -2,25 +2,46 @@ import { getGithubLoginUrl } from "../lib/api";
 
 const FEATURES = [
   {
+    icon: "🎓",
+    color: "#43A047",
+    title: "Guided learning paths",
+    description:
+      "An onboarding curriculum generated from your actual code: modules ordered from fundamentals to core flows, each lesson pointing at the real files to read.",
+  },
+  {
+    icon: "✅",
+    color: "#2979FF",
+    title: "Quizzes & hands-on exercises",
+    description:
+      "Every lesson ends with a practical exercise and a quiz grounded in your codebase, so new hires prove they understand it rather than just skimming.",
+  },
+  {
+    icon: "📈",
+    color: "#FF6D00",
+    title: "Mentor dashboard",
+    description:
+      "Invite new hires with a code, track lesson progress and quiz scores, and see which topics they struggle with and what they keep asking.",
+  },
+  {
     icon: "💬",
     color: "#2979FF",
-    title: "Codebase Q&A",
+    title: "AI mentor Q&A",
     description:
-      "Ask natural language questions like \"where is auth handled?\" and get grounded answers with cited file paths and line numbers.",
+      "Ask \"where is auth handled?\" or \"how do I run this locally?\" and get grounded answers with clickable file and line citations, informed by your team's own notes.",
   },
   {
     icon: "🗺️",
     color: "#FF6D00",
-    title: "Architecture Map",
+    title: "Architecture map",
     description:
       "An interactive dependency graph of your codebase's modules, generated automatically from the indexed source.",
   },
   {
     icon: "⚠️",
     color: "#E53935",
-    title: "Drift Detection",
+    title: "Drift detection",
     description:
-      "Flags places where your README or docs claim something the actual code no longer reflects, so docs stay honest.",
+      "Flags places where your README or docs claim something the actual code no longer reflects, so onboarding docs stay honest.",
   },
 ];
 
@@ -61,10 +82,11 @@ function Landing() {
       </div>
 
       <section className="hero">
-        <h1>Talk to your codebase like a senior engineer</h1>
+        <h1>Get new engineers productive in days, not months</h1>
         <p>
-          Connect a GitHub repo and ask natural language questions about it — where auth is
-          handled, what would break if you change a schema, how a service handles errors.
+          Connect your team's GitHub repo and CodeSheriff turns it into a hands-on onboarding program: a
+          learning path built from the real code, quizzes and exercises, an AI mentor that answers questions
+          with citations, and a dashboard to track every new hire's progress.
         </p>
         <button className="btn btn-primary" onClick={handleLogin}>
           Sign in with GitHub

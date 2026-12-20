@@ -5,18 +5,21 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from redis import Redis
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.access import accessible_repos_filter, get_accessible_repo, get_owned_repo, repo_role
 from app.core.config import settings
 from app.core.deps import get_current_user
 from app.db.session import get_db
 from app.models.code_chunk import CodeChunk
+from app.models.onboarding import LearningPath, LessonContent, LessonProgress, RepoMember
 from app.models.query_history import QueryHistory
 from app.models.repo import IndexStatus, Repo
 from app.models.user import User
 from app.services.billing import check_repo_limit
 from app.services.ingestion import enqueue_ingestion, ingestion_queue
-from app.services.llm import raw_completion
+from app.services.llm import json_completion, parse_json_response
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -35,9 +38,9 @@ class RepoResponse(BaseModel):
     id: uuid.UUID
     github_full_name: str
     index_status: str
-
-    class Config:
-        from_attributes = True
+    # "owner" = connected it (mentor/admin); "learner" = joined via invite code.
+    role: str = "owner"
+    default_branch: str = "main"
 
 
 class StatusResponse(BaseModel):
@@ -74,32 +77,32 @@ class DriftResponse(BaseModel):
     drifts: list[DriftItem]
 
 
-def _get_owned_repo(repo_id: uuid.UUID, current_user: User, db: Session) -> Repo:
-    repo = db.query(Repo).filter(Repo.id == repo_id, Repo.owner_id == current_user.id).first()
-    if repo is None:
-        raise HTTPException(status_code=404, detail="Repo not found")
-    return repo
+def _to_response(repo: Repo, user: User) -> RepoResponse:
+    status = repo.index_status.value if isinstance(repo.index_status, IndexStatus) else str(repo.index_status)
+    return RepoResponse(
+        id=repo.id,
+        github_full_name=repo.github_full_name,
+        index_status=status,
+        role=repo_role(repo, user),
+        default_branch=repo.default_branch or "main",
+    )
 
 
 def _parse_json_response(text: str) -> dict:
-    """Gemini sometimes wraps JSON in ```json fences despite instructions -- strip them."""
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = cleaned.strip("`")
-        if cleaned.lower().startswith("json"):
-            cleaned = cleaned[4:]
-        cleaned = cleaned.strip()
     try:
-        return json.loads(cleaned)
-    except json.JSONDecodeError as e:
+        parsed = parse_json_response(text)
+    except ValueError as e:
         raise HTTPException(status_code=502, detail="AI service returned an unparseable response") from e
+    if not isinstance(parsed, dict):
+        raise HTTPException(status_code=502, detail="AI service returned an unparseable response")
+    return parsed
 
 
-def _raw_completion_or_502(prompt: str, max_tokens: int) -> str:
+def _json_completion_or_502(prompt: str, max_tokens: int) -> str:
     try:
-        return raw_completion(prompt, max_tokens=max_tokens)
+        return json_completion(prompt, max_tokens=max_tokens)
     except Exception as e:
-        logger.exception("Gemini call failed")
+        logger.exception("NVIDIA LLM call failed")
         raise HTTPException(status_code=502, detail="AI service is temporarily unavailable") from e
 
 
@@ -108,7 +111,9 @@ def list_repos(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return db.query(Repo).filter(Repo.owner_id == current_user.id).all()
+    """Repos the caller owns, plus repos they joined as a learner."""
+    repos = db.query(Repo).filter(accessible_repos_filter(current_user)).all()
+    return [_to_response(r, current_user) for r in repos]
 
 
 @router.post("", response_model=RepoResponse)
@@ -133,6 +138,7 @@ def connect_repo(
         raise HTTPException(status_code=409, detail="Repo already connected")
 
     repo = Repo(
+        id=uuid.uuid4(),
         owner_id=current_user.id,
         github_full_name=payload.github_full_name,
         github_url=payload.github_url,
@@ -152,7 +158,37 @@ def connect_repo(
         repo.index_status = IndexStatus.failed
         db.commit()
 
-    return repo
+    return _to_response(repo, current_user)
+
+
+@router.post("/{repo_id}/reindex", response_model=RepoResponse)
+def reindex_repo(
+    repo_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Re-clones and re-embeds the repo (owner only) -- for picking up new
+    commits, retrying a failed index, or re-embedding after an embedding
+    model change. The learning path is kept; regenerate it separately.
+    """
+    repo = get_owned_repo(repo_id, current_user, db)
+    if repo.index_status not in (IndexStatus.ready, IndexStatus.failed):
+        raise HTTPException(status_code=409, detail="Repo is already being indexed")
+
+    _cancel_pending_jobs(repo_id)
+    redis_conn.delete(f"arch:{repo_id}")
+    repo.index_status = IndexStatus.pending
+    db.commit()
+
+    try:
+        enqueue_ingestion(repo.id)
+    except Exception:
+        logger.exception("Failed to enqueue re-index for repo_id=%s", repo.id)
+        repo.index_status = IndexStatus.failed
+        db.commit()
+
+    return _to_response(repo, current_user)
 
 
 @router.get("/{repo_id}/status", response_model=StatusResponse)
@@ -162,7 +198,7 @@ def get_repo_status(
     db: Session = Depends(get_db),
 ):
     """Polled by the frontend every ~3s while a repo is indexing."""
-    repo = _get_owned_repo(repo_id, current_user, db)
+    repo = get_accessible_repo(repo_id, current_user, db)
     return StatusResponse(
         id=repo.id,
         index_status=repo.index_status.value,
@@ -181,7 +217,7 @@ def get_repo_architecture(
     since it's an expensive LLM call over the whole codebase and the
     result rarely changes between requests in that window.
     """
-    repo = _get_owned_repo(repo_id, current_user, db)
+    repo = get_accessible_repo(repo_id, current_user, db)
     if repo.index_status != IndexStatus.ready:
         raise HTTPException(status_code=409, detail="Repo is not indexed yet")
 
@@ -218,7 +254,7 @@ def get_repo_architecture(
         "their dependencies.\n\n" + "\n".join(summary_parts)
     )
 
-    raw = _raw_completion_or_502(prompt, max_tokens=3000)
+    raw = _json_completion_or_502(prompt, max_tokens=3000)
     parsed = _parse_json_response(raw)
     result = ArchitectureResponse(
         nodes=[ArchitectureNode(**n) for n in parsed.get("nodes", [])],
@@ -236,7 +272,7 @@ def get_repo_drift(
     db: Session = Depends(get_db),
 ):
     """Compares README claims against actual code structure, flags mismatches."""
-    repo = _get_owned_repo(repo_id, current_user, db)
+    repo = get_accessible_repo(repo_id, current_user, db)
     if repo.index_status != IndexStatus.ready:
         raise HTTPException(status_code=409, detail="Repo is not indexed yet")
 
@@ -266,7 +302,7 @@ def get_repo_drift(
         f"## Actual code structure\n{structure_summary}"
     )
 
-    raw = _raw_completion_or_502(prompt, max_tokens=2000)
+    raw = _json_completion_or_502(prompt, max_tokens=2000)
     parsed = _parse_json_response(raw)
     return DriftResponse(drifts=[DriftItem(**d) for d in parsed.get("drifts", [])])
 
@@ -277,11 +313,20 @@ def delete_repo(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Deletes the repo, all its chunks/history, and cancels any queued ingestion job."""
-    repo = _get_owned_repo(repo_id, current_user, db)
+    """
+    Deletes the repo (owner only), all its chunks/history/onboarding data,
+    and cancels any queued ingestion job. Learners use
+    DELETE /api/onboarding/{repo_id}/membership to leave instead.
+    """
+    repo = get_owned_repo(repo_id, current_user, db)
 
     _cancel_pending_jobs(repo_id)
 
+    path_ids = select(LearningPath.id).where(LearningPath.repo_id == repo.id)
+    db.query(LessonProgress).filter(LessonProgress.path_id.in_(path_ids)).delete(synchronize_session=False)
+    db.query(LessonContent).filter(LessonContent.path_id.in_(path_ids)).delete(synchronize_session=False)
+    db.query(LearningPath).filter(LearningPath.repo_id == repo.id).delete()
+    db.query(RepoMember).filter(RepoMember.repo_id == repo.id).delete()
     db.query(QueryHistory).filter(QueryHistory.repo_id == repo.id).delete()
     db.query(CodeChunk).filter(CodeChunk.repo_id == repo.id).delete()
     redis_conn.delete(f"arch:{repo_id}")
