@@ -7,7 +7,7 @@ export const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL ?? "http://localhost:8000/api",
 });
 
-// Attach the JWT (stored after GitHub OAuth login) to every request.
+// Attach the JWT (stored after Google sign-in) to every request.
 api.interceptors.request.use((config) => {
   const token = getToken();
   if (token) {
@@ -92,9 +92,54 @@ export const PLAN_QUERY_LIMITS: Record<PlanInfo["plan"], number> = {
   team: 2000,
 };
 
-export async function getGithubLoginUrl(): Promise<string> {
-  const { data } = await api.get<{ auth_url: string }>("/auth/github/login");
-  return data.auth_url;
+/**
+ * The browser navigates here (not an XHR): the backend sets a state cookie
+ * and redirects to Google, and Google redirects back to the backend.
+ */
+export function googleLoginUrl(): string {
+  return `${api.defaults.baseURL}/auth/google/login`;
+}
+
+export type UserRole = "student" | "developer" | "team_lead" | "maintainer" | "other";
+export type ExperienceLevel = "beginner" | "intermediate" | "senior";
+export type Goal = "learn_codebase" | "onboard_team" | "review_code" | "other";
+export type TeamSize = "just_me" | "2-10" | "11-50" | "51-200" | "200+";
+
+/** Answers from the first-sign-in onboarding form. */
+export interface Profile {
+  name: string;
+  role: UserRole;
+  experience_level: ExperienceLevel;
+  languages: string[];
+  goal: Goal;
+  team_name: string | null;
+  team_size: TeamSize;
+}
+
+export interface Me {
+  id: string;
+  email: string | null;
+  name: string;
+  avatar_url: string | null;
+  plan: PlanInfo["plan"];
+  role: UserRole | null;
+  experience_level: ExperienceLevel | null;
+  languages: string[];
+  goal: Goal | null;
+  team_name: string | null;
+  team_size: TeamSize | null;
+  /** False until the onboarding form at /welcome has been submitted. */
+  profile_completed: boolean;
+}
+
+export async function fetchMe(): Promise<Me> {
+  const { data } = await api.get<Me>("/me");
+  return data;
+}
+
+export async function saveProfile(profile: Profile): Promise<Me> {
+  const { data } = await api.put<Me>("/me/profile", profile);
+  return data;
 }
 
 export async function fetchRepos(): Promise<Repo[]> {
@@ -204,6 +249,8 @@ export interface LessonSummary {
   completed: boolean;
   quiz_score: number | null;
   quiz_total: number | null;
+  /** False until the lesson's explanation and quiz have been written. */
+  prepared: boolean;
 }
 
 export interface ModuleSummary {
@@ -228,6 +275,9 @@ export interface LearningPathResponse {
   } | null;
   completed_count: number;
   lesson_count: number;
+  prepared_count: number;
+  /** True while lessons are still being written in the background. */
+  preparing: boolean;
 }
 
 export interface LessonDetail {

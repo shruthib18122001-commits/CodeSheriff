@@ -8,10 +8,24 @@ import RepoArchitecture from "./pages/RepoArchitecture";
 import RepoCommunity from "./pages/RepoCommunity";
 import RepoLearn from "./pages/RepoLearn";
 import RepoTeam from "./pages/RepoTeam";
+import Welcome from "./pages/Welcome";
 import { isLoggedIn } from "./lib/auth";
+import { useMe } from "./lib/useMe";
+import { AccountGate } from "./components/AccountGate";
 
+/** Signed in and onboarding form done; otherwise send them where they belong. */
 function Protected({ children }: { children: JSX.Element }) {
-  return isLoggedIn() ? children : <Navigate to="/" replace />;
+  if (!isLoggedIn()) return <Navigate to="/" replace />;
+  return <ProfileGate>{children}</ProfileGate>;
+}
+
+function ProfileGate({ children }: { children: JSX.Element }) {
+  const { me, error, retry } = useMe();
+  return (
+    <AccountGate me={me} error={error} retry={retry}>
+      {me && !me.profile_completed ? <Navigate to="/welcome" replace /> : children}
+    </AccountGate>
+  );
 }
 
 function RepoIndexRedirect() {
@@ -24,6 +38,7 @@ function App() {
     <Routes>
       <Route path="/" element={<Landing />} />
       <Route path="/callback" element={<Callback />} />
+      <Route path="/welcome" element={isLoggedIn() ? <Welcome /> : <Navigate to="/" replace />} />
       <Route
         path="/dashboard"
         element={

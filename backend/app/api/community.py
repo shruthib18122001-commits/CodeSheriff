@@ -9,7 +9,7 @@ from app.core.access import get_accessible_repo
 from app.core.deps import get_current_user
 from app.db.session import get_db
 from app.models.community_post import CommunityPost
-from app.models.user import User
+from app.models.user import User, display_name
 
 router = APIRouter()
 
@@ -53,7 +53,7 @@ def list_posts(
             id=post.id,
             content=post.content,
             created_at=post.created_at,
-            author_username=author.github_username,
+            author_username=display_name(author),
             author_avatar_url=author.avatar_url,
         )
         for post, author in rows
@@ -85,6 +85,6 @@ def create_post(
         id=post.id,
         content=post.content,
         created_at=post.created_at,
-        author_username=current_user.github_username,
+        author_username=display_name(current_user),
         author_avatar_url=current_user.avatar_url,
     )

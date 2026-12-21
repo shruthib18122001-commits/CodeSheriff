@@ -137,7 +137,7 @@ def raw_completion(prompt: str, max_tokens: int = 2000) -> str:
     )
 
 
-def json_completion(prompt: str, max_tokens: int = 2000) -> str:
+def json_completion(prompt: str, max_tokens: int = 2000, timeout: Optional[float] = None) -> str:
     """Like raw_completion, but the server constrains the output to valid JSON."""
     return nvidia.chat(
         [{"role": "user", "content": prompt}],
@@ -145,6 +145,7 @@ def json_completion(prompt: str, max_tokens: int = 2000) -> str:
         temperature=0.2,
         thinking=False,
         json_mode=True,
+        timeout=timeout,
     )
 
 

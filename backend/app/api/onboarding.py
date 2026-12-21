@@ -38,14 +38,16 @@ from app.db.session import get_db
 from app.models.onboarding import LearningPath, LessonContent, LessonProgress, RepoMember
 from app.models.query_history import QueryHistory
 from app.models.repo import IndexStatus, Repo
-from app.models.user import User
+from app.models.user import User, display_name
+from app.services import lesson_prep
 from app.services import onboarding as svc
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 redis_conn = Redis.from_url(settings.redis_url)
-GENERATION_LOCK_SECONDS = 300
+# Longer than one generation can take (3 attempts x onboarding.GENERATION_TIMEOUT_SECONDS).
+GENERATION_LOCK_SECONDS = 600
 MAX_NOTES_LENGTH = 8000
 
 
@@ -61,6 +63,8 @@ class LessonSummary(BaseModel):
     completed: bool = False
     quiz_score: Optional[int] = None
     quiz_total: Optional[int] = None
+    # False while the lesson's explanation + quiz haven't been written yet.
+    prepared: bool = True
 
 
 class ModuleSummary(BaseModel):
@@ -87,6 +91,9 @@ class PathResponse(BaseModel):
     path: Optional[PathBody] = None
     completed_count: int = 0
     lesson_count: int = 0
+    prepared_count: int = 0
+    # True while the background job is still writing lessons.
+    preparing: bool = False
 
 
 class QuizQuestion(BaseModel):
@@ -272,17 +279,27 @@ def _build_path_response(db: Session, repo: Repo, user: User) -> PathResponse:
         .filter(LessonProgress.path_id == path.id, LessonProgress.user_id == user.id)
         .all()
     }
+    prepared = {
+        lesson_id
+        for (lesson_id,) in db.query(LessonContent.lesson_id).filter(LessonContent.path_id == path.id).all()
+    }
     modules = [
         ModuleSummary(
             id=m["id"],
             title=m.get("title", ""),
             summary=m.get("summary", ""),
-            lessons=[_lesson_summary(lesson, progress.get(lesson["id"])) for lesson in m.get("lessons", [])],
+            lessons=[
+                _lesson_summary(lesson, progress.get(lesson["id"])).model_copy(
+                    update={"prepared": lesson["id"] in prepared}
+                )
+                for lesson in m.get("lessons", [])
+            ],
         )
         for m in path.modules
     ]
     ids = svc.lesson_ids(path.modules)
     completed = sum(1 for i in ids if progress.get(i) and progress[i].completed_at)
+    prepared_count = sum(1 for i in ids if i in prepared)
     return PathResponse(
         status="ready",
         role=role,
@@ -298,6 +315,8 @@ def _build_path_response(db: Session, repo: Repo, user: User) -> PathResponse:
         ),
         completed_count=completed,
         lesson_count=len(ids),
+        prepared_count=prepared_count,
+        preparing=prepared_count < len(ids) and lesson_prep.is_preparing(path.id),
     )
 
 
@@ -353,15 +372,23 @@ def generate_learning_path(
             # Lesson content + progress cascade with the old path.
             db.delete(existing)
             db.flush()
-        db.add(LearningPath(
+        new_path = LearningPath(
             repo_id=repo.id,
             overview=outline["overview"],
             modules=outline["modules"],
             commit_sha=repo.last_indexed_commit_sha,
-        ))
+        )
+        db.add(new_path)
         db.commit()
     finally:
         _release_lock(lock_key)
+
+    # Write every lesson in the background so they're ready before anyone
+    # opens them. If this fails, lessons are still generated when opened.
+    try:
+        lesson_prep.enqueue_lesson_prep(new_path.id)
+    except Exception:
+        logger.exception("Could not enqueue lesson preparation for repo %s", repo.id)
 
     return _build_path_response(db, repo, current_user)
 
@@ -383,7 +410,7 @@ def get_lesson(
         .first()
     )
     if stored is None:
-        lock_key = f"lessongen:{path.id}:{lesson_id}"
+        lock_key = lesson_prep.lesson_lock_key(path.id, lesson_id)
         if not _acquire_lock(lock_key):
             raise HTTPException(status_code=409, detail="This lesson is being prepared. Try again in a few seconds.")
         try:
@@ -566,7 +593,7 @@ def get_team(
         ):
             question_stats[user_id] = (count, last)
         recent = [
-            RecentQuestion(username=u.github_username, question=q.question[:500], created_at=q.created_at)
+            RecentQuestion(username=display_name(u), question=q.question[:500], created_at=q.created_at)
             for q, u in (
                 db.query(QueryHistory, User)
                 .join(User, User.id == QueryHistory.user_id)
@@ -584,7 +611,7 @@ def get_team(
         timestamps = [t for t in [last_q, *(r.updated_at for r in rows)] if t is not None]
         member_rows.append(MemberProgress(
             user_id=u.id,
-            username=u.github_username,
+            username=display_name(u),
             avatar_url=u.avatar_url,
             joined_at=m.joined_at,
             completed_count=sum(1 for r in rows if r.completed_at),

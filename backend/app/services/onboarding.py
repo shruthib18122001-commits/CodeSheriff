@@ -7,9 +7,11 @@ reliable to parse:
 1. generate_learning_path: one call over a compact "digest" of the repo
    (README, team notes, file list + symbols) -> an ordered outline of
    modules and lessons, each pointing at real files.
-2. generate_lesson_content: run lazily the first time anyone opens a
-   lesson -> an explanation, key points and a multiple-choice quiz,
-   grounded in the actual code of that lesson's key files.
+2. generate_lesson_content: run for every lesson by a background job
+   right after the path is generated (app/services/lesson_prep.py), or
+   on demand if someone opens a lesson before the job reaches it -> an
+   explanation, key points and a multiple-choice quiz, grounded in the
+   actual code of that lesson's key files.
 
 Everything the model returns is validated/normalized here (file paths
 checked against the index, quiz answers range-checked) so the API layer
@@ -208,13 +210,19 @@ JSON_ATTEMPTS = 2
 # some of them mid-JSON. Leave generous headroom; unused budget costs nothing.
 PATH_MAX_TOKENS = 6000
 LESSON_MAX_TOKENS = 6000
+# Per attempt (the SDK retries twice). Paths and lessons normally take
+# 10-60s; some requests to the hosted API never get an answer, and a fresh
+# attempt usually succeeds, so give up on a silent one well before the
+# client's 180s default. Keep 3 attempts under the generation locks
+# (api/onboarding.py GENERATION_LOCK_SECONDS, lesson_prep.LOCK_SECONDS).
+GENERATION_TIMEOUT_SECONDS = 90
 
 
 def _complete_json(prompt: str, max_tokens: int):
     """Model output occasionally isn't parseable JSON; one retry fixes most of those."""
     last_error: Exception | None = None
     for attempt in range(1, JSON_ATTEMPTS + 1):
-        raw = json_completion(prompt, max_tokens=max_tokens)
+        raw = json_completion(prompt, max_tokens=max_tokens, timeout=GENERATION_TIMEOUT_SECONDS)
         try:
             return parse_json_response(raw)
         except ValueError as e:

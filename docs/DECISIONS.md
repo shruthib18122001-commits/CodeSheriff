@@ -249,3 +249,33 @@ are range-checked. Quiz answers never reach the browser until graded.
 to a minute. Regenerating the path deletes the old one, and its lesson
 content and everyone's progress go with it (ON DELETE CASCADE),
 because lesson ids aren't stable across regenerations. The UI warns before doing this.
+
+## [2026-12-20] Google sign-in replaces GitHub sign-in
+**Choice:** Google OAuth (authorization-code flow, `openid email profile`)
+as the only sign-in, followed by a one-time onboarding form stored on the
+`users` row.
+**Alternatives considered:** keeping GitHub sign-in alongside Google;
+Google sign-in plus a separate "Connect GitHub" step.
+**Why:** GitHub sign-in requested the `repo` scope but the token was never
+stored, so ingestion has always cloned anonymously (public repos only). The
+GitHub login gave identity and nothing else, and Google is the account most
+people (students, managers) already have. The OAuth `state` is now checked
+against an HttpOnly cookie, which the old GitHub flow didn't do.
+**Tradeoff:** No path to private repos yet; that needs a GitHub App or OAuth
+token stored per user. Old accounts without a stored email can't be linked
+to a Google login automatically.
+
+## [2026-12-20] Write all lessons in the background after the path is generated
+**Choice:** Generating a learning path now queues an RQ job (`lessons`
+queue, same worker as ingestion) that writes every lesson in curriculum
+order and saves each one as it finishes. Opening a lesson still generates
+it on demand if the job hasn't reached it; both sides share the
+per-lesson Redis lock, so each lesson is written once.
+**Alternatives considered:** keeping lazy generation (previous entry);
+writing every lesson inside the generate request.
+**Why:** Learners were waiting up to a minute on each first open, and a
+stalled AI call left a lesson stuck on "being prepared". Writing all
+lessons in one request would take several minutes and time out.
+**Tradeoff:** Every lesson costs an AI call up front, even ones nobody
+opens. Lessons the job fails to write fall back to on-demand generation
+rather than being retried by the job.

@@ -1,4 +1,14 @@
-import { getGithubLoginUrl } from "../lib/api";
+import { useSearchParams } from "react-router-dom";
+import { googleLoginUrl } from "../lib/api";
+
+const LOGIN_ERRORS: Record<string, string> = {
+  cancelled: "Sign-in was cancelled.",
+  invalid_state: "Your sign-in session expired or was started in another tab. Please try again.",
+  unverified_email: "Your Google account's email isn't verified, so we can't sign you in with it.",
+  email_in_use: "That email is already linked to a different Google account.",
+  not_configured: "Google sign-in isn't set up on the server yet (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).",
+  google_error: "Google sign-in failed. Please try again.",
+};
 
 const FEATURES = [
   {
@@ -65,9 +75,11 @@ const PLANS = [
 ];
 
 function Landing() {
-  async function handleLogin() {
-    const url = await getGithubLoginUrl();
-    window.location.href = url;
+  const [params] = useSearchParams();
+  const loginError = params.get("login_error");
+
+  function handleLogin() {
+    window.location.href = googleLoginUrl();
   }
 
   return (
@@ -77,9 +89,15 @@ function Landing() {
           Code<span className="brand-mark">Sheriff</span>
         </div>
         <button className="btn btn-primary" onClick={handleLogin}>
-          Sign in with GitHub
+          Sign in with Google
         </button>
       </div>
+
+      {loginError && (
+        <p className="login-error" role="alert">
+          {LOGIN_ERRORS[loginError] ?? LOGIN_ERRORS.google_error}
+        </p>
+      )}
 
       <section className="hero">
         <h1>Get new engineers productive in days, not months</h1>
@@ -89,7 +107,7 @@ function Landing() {
           with citations, and a dashboard to track every new hire's progress.
         </p>
         <button className="btn btn-primary" onClick={handleLogin}>
-          Sign in with GitHub
+          Sign in with Google
         </button>
       </section>
 

@@ -6,10 +6,11 @@ class Settings(BaseSettings):
     database_url: str = "postgresql://postgres:postgres@localhost:5432/codesheriff"
     redis_url: str = "redis://localhost:6379/0"
 
-    # GitHub OAuth
-    github_client_id: str = ""
-    github_client_secret: str = ""
-    github_redirect_uri: str = "http://localhost:8000/api/auth/github/callback"
+    # Google OAuth (the only sign-in method). Create a "Web application"
+    # OAuth client in Google Cloud Console and register this redirect URI.
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = "http://localhost:8000/api/auth/google/callback"
 
     # JWT
     jwt_secret: str = "change-this-in-production"

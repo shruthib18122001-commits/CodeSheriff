@@ -13,7 +13,7 @@ def get_current_user(
 ) -> User:
     """
     Expects an 'Authorization: Bearer <token>' header. Decodes the JWT
-    issued during GitHub OAuth login and loads the matching User row.
+    issued after Google sign-in (app/api/auth.py) and loads the matching User row.
     Raises 401 if the token is missing, invalid, or the user no longer exists.
     """
     if not authorization.startswith("Bearer "):

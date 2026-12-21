@@ -29,7 +29,7 @@ def test_create_post_uses_repo_github_full_name(make_user, make_repo, fake_db):
     assert saved_post.author_id == user.id
     assert saved_post.content == "where is auth handled?"  # stripped
     fake_db.commit.assert_called_once()
-    assert result.author_username == user.github_username
+    assert result.author_username == user.name
 
 
 def test_create_post_404_when_repo_not_owned(make_user, fake_db):
@@ -60,7 +60,7 @@ def test_list_posts_returns_posts_joined_with_author(make_user, make_repo, fake_
     repo = make_repo(owner_id=user.id, github_full_name="pypa/sampleproject")
     fake_db.query.return_value.filter.return_value.first.return_value = repo
 
-    other_user = make_user(github_username="octocat")
+    other_user = make_user(name="octocat")
     fake_post = MagicMock(
         id=uuid.uuid4(), content="hello", created_at="2026-01-01T00:00:00",
     )

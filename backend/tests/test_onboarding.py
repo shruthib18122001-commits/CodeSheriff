@@ -10,6 +10,7 @@ from app.api import onboarding as api
 from app.api import repos as repos_api
 from app.models.onboarding import LearningPath, LessonContent, LessonProgress, RepoMember
 from app.models.repo import IndexStatus, Repo
+from app.services import lesson_prep
 from app.services import onboarding as svc
 
 FILES = {"app/main.py", "app/api/auth.py", "app/models/user.py"}
@@ -31,6 +32,17 @@ QUIZ = [
     {"question": "Q2", "options": ["a", "b"], "answer_index": 0, "explanation": ""},
     {"question": "Q3", "options": ["a", "b", "c"], "answer_index": 1, "explanation": ""},
 ]
+
+
+@pytest.fixture(autouse=True)
+def fake_lesson_prep(monkeypatch):
+    """Keeps these tests off the real Redis/RQ used for background lesson writing."""
+    conn = MagicMock()
+    conn.exists.return_value = 0
+    monkeypatch.setattr(lesson_prep, "redis_conn", conn)
+    enqueue = MagicMock()
+    monkeypatch.setattr(lesson_prep, "enqueue_lesson_prep", enqueue)
+    return SimpleNamespace(conn=conn, enqueue=enqueue)
 
 
 def route_queries(fake_db, mapping):
@@ -96,7 +108,7 @@ def test_generate_learning_path_grounds_prompt_in_indexed_files(fake_db, make_re
     ]
     captured = {}
 
-    def fake_completion(prompt, max_tokens):
+    def fake_completion(prompt, max_tokens, timeout=None):
         captured["prompt"] = prompt
         return json.dumps({"overview": "o", "modules": [{"title": "M", "lessons": [{"title": "L", "key_files": ["app/main.py"]}]}]})
 
@@ -117,7 +129,7 @@ def test_lesson_generation_retries_once_on_unparseable_json(fake_db, make_repo, 
     monkeypatch.setattr(svc, "embed_text", lambda q: [0.0])
     monkeypatch.setattr(svc, "search_chunks", lambda *a, **k: [])
     replies = iter(["Sorry, here it is: {not json", json.dumps({"explanation": "Explained", "key_points": [], "quiz": QUIZ})])
-    monkeypatch.setattr(svc, "json_completion", lambda prompt, max_tokens: next(replies))
+    monkeypatch.setattr(svc, "json_completion", lambda prompt, max_tokens, timeout=None: next(replies))
 
     content = svc.generate_lesson_content(fake_db, repo, MODULES[0], MODULES[0]["lessons"][0])
 
@@ -132,7 +144,7 @@ def test_lesson_generation_gives_up_after_two_bad_replies(fake_db, make_repo, mo
     monkeypatch.setattr(svc, "embed_text", lambda q: [0.0])
     monkeypatch.setattr(svc, "search_chunks", lambda *a, **k: [])
     calls = []
-    monkeypatch.setattr(svc, "json_completion", lambda prompt, max_tokens: calls.append(1) or "no json")
+    monkeypatch.setattr(svc, "json_completion", lambda prompt, max_tokens, timeout=None: calls.append(1) or "no json")
 
     with pytest.raises(svc.CurriculumError):
         svc.generate_lesson_content(fake_db, repo, MODULES[0], MODULES[0]["lessons"][0])
@@ -233,7 +245,7 @@ def test_generate_path_409_when_repo_not_indexed(fake_db, make_user, make_repo):
     assert exc.value.status_code == 409
 
 
-def test_generate_path_creates_path_from_service_output(fake_db, make_user, make_repo, monkeypatch):
+def test_generate_path_creates_path_from_service_output(fake_db, make_user, make_repo, monkeypatch, fake_lesson_prep):
     user = make_user()
     repo = make_repo(owner_id=user.id)
     path_chain_values = iter([None, None])  # existing check, then response build
@@ -248,6 +260,36 @@ def test_generate_path_creates_path_from_service_output(fake_db, make_user, make
     assert isinstance(added, LearningPath)
     assert added.modules == MODULES and added.repo_id == repo.id
     fake_db.commit.assert_called_once()
+    fake_lesson_prep.enqueue.assert_called_once_with(added.id)  # lessons written in the background
+
+
+def test_generate_path_still_succeeds_if_background_queue_is_down(fake_db, make_user, make_repo, monkeypatch, fake_lesson_prep):
+    user = make_user()
+    repo = make_repo(owner_id=user.id)
+    route_queries(fake_db, {Repo: first_returns(repo), LearningPath: first_returns(None)})
+    monkeypatch.setattr(api, "redis_conn", MagicMock())
+    monkeypatch.setattr(api.svc, "generate_learning_path", lambda db, r: {"overview": "o", "modules": MODULES})
+    fake_lesson_prep.enqueue.side_effect = ConnectionError("redis down")
+
+    api.generate_learning_path(repo.id, current_user=user, db=fake_db)
+
+    fake_db.commit.assert_called_once()  # path saved; lessons fall back to on-demand
+
+
+def test_path_response_reports_which_lessons_are_prepared(fake_db, make_user, make_repo, fake_lesson_prep):
+    user = make_user()
+    repo = make_repo(owner_id=user.id)
+    path = make_path(repo.id)
+    chains = route_queries(fake_db, {Repo: first_returns(repo), LearningPath: first_returns(path), LessonProgress: first_returns(None)})
+    prepared_chain = MagicMock()
+    prepared_chain.filter.return_value.all.return_value = [("m1-l1",)]
+    fake_db.query.side_effect = lambda first, *rest: prepared_chain if first is LessonContent.lesson_id else chains.get(first, MagicMock())
+    fake_lesson_prep.conn.exists.return_value = 1
+
+    result = api.get_learning_path(repo.id, current_user=user, db=fake_db)
+
+    assert [l.prepared for l in result.path.modules[0].lessons] == [True, False]
+    assert (result.prepared_count, result.lesson_count, result.preparing) == (1, 2, True)
 
 
 def test_generate_path_surfaces_bad_model_output_as_502(fake_db, make_user, make_repo, monkeypatch):
@@ -426,7 +468,7 @@ def test_team_view_is_owner_only(fake_db, make_user):
 
 def test_team_view_summarizes_member_progress(fake_db, make_user, make_repo):
     owner = make_user()
-    hire = make_user(github_username="newhire")
+    hire = make_user(name="newhire")
     repo = make_repo(owner_id=owner.id, invite_code="ABCD2345")
     path = make_path(repo.id)
     membership = SimpleNamespace(joined_at=None)
@@ -492,3 +534,19 @@ def test_reindex_409_while_already_indexing(fake_db, make_user, make_repo):
         repos_api.reindex_repo(repo.id, current_user=user, db=fake_db)
 
     assert exc.value.status_code == 409
+
+
+def test_curriculum_calls_use_a_tight_per_attempt_timeout(fake_db, make_repo, monkeypatch):
+    seen = {}
+
+    def fake_completion(prompt, max_tokens, timeout=None):
+        seen["timeout"] = timeout
+        return json.dumps({"explanation": "x", "quiz": []})
+
+    monkeypatch.setattr(svc, "json_completion", fake_completion)
+    svc._complete_json("prompt", max_tokens=100)
+
+    assert seen["timeout"] == svc.GENERATION_TIMEOUT_SECONDS
+    # Three attempts must fit inside the lock, or a slow lesson could be written twice.
+    assert 3 * svc.GENERATION_TIMEOUT_SECONDS < api.GENERATION_LOCK_SECONDS
+    assert 3 * svc.GENERATION_TIMEOUT_SECONDS < lesson_prep.LOCK_SECONDS

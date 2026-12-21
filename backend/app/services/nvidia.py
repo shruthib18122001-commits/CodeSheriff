@@ -69,6 +69,7 @@ def chat(
     model: Optional[str] = None,
     thinking: bool = False,
     json_mode: bool = False,
+    timeout: Optional[float] = None,
 ) -> str:
     """
     Single chat completion; returns the visible answer text (reasoning stripped).
@@ -84,6 +85,11 @@ def chat(
     (response_format=json_object). Without it, Markdown-heavy JSON (lesson
     explanations with code blocks) regularly came back with unescaped
     quotes or invalid escapes.
+
+    timeout overrides the client's 180s per-attempt limit (the SDK still
+    retries twice). The hosted API occasionally never answers a request
+    while an identical fresh one succeeds in seconds, so callers that
+    know their usual duration should pass a tighter limit.
     """
     kwargs = dict(
         model=model or settings.nvidia_chat_model,
@@ -94,6 +100,8 @@ def chat(
     )
     if json_mode:
         kwargs["response_format"] = {"type": "json_object"}
+    if timeout is not None:
+        kwargs["timeout"] = timeout
     client = get_client()
     try:
         response = client.chat.completions.create(

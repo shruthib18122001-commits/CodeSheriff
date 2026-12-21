@@ -15,7 +15,7 @@ for the mentor to track every new hire's progress.
    and lesson.
 3. **Mentor generates the learning path** (Learn tab) and **creates an invite
    code** (Team tab).
-4. **New hires sign in with GitHub, click "Join", and enter the code.** They
+4. **New hires sign in with Google, click "Join", and enter the code.** They
    work through the lessons, do the exercises, take the quizzes, and ask the AI
    mentor anything along the way.
 5. **Mentor tracks progress** on the Team tab: lessons completed, quiz scores,
@@ -75,7 +75,7 @@ cd backend
 python3 -m venv venv
 source venv/bin/activate          # on Windows: venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env              # then fill in GitHub OAuth + NVIDIA_API_KEY
+cp .env.example .env              # then fill in Google OAuth + NVIDIA_API_KEY
 alembic upgrade head
 uvicorn app.main:app --reload
 ```
@@ -103,12 +103,35 @@ npm run dev
 ```
 App runs at http://localhost:5173
 
-## GitHub OAuth setup (needed before login works)
+## Google sign-in setup (needed before login works)
 
-1. Go to https://github.com/settings/developers → "New OAuth App"
-2. Homepage URL: `http://localhost:5173`
-3. Authorization callback URL: `http://localhost:8000/api/auth/github/callback`
-4. Copy the Client ID and Client Secret into `backend/.env`
+1. In Google Cloud Console, open **APIs & Services → OAuth consent screen**.
+   Choose **External**, fill in the app name and your email, and add
+   yourself under **Test users** (while the app is in "Testing", only test
+   users can sign in).
+2. Go to **APIs & Services → Credentials → Create credentials → OAuth client
+   ID**, application type **Web application**.
+3. Under **Authorized redirect URIs**, add
+   `http://localhost:8000/api/auth/google/callback` (in production:
+   `https://<your host>/api/auth/google/callback`).
+4. Copy the Client ID and Client Secret into `backend/.env` as
+   `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+
+### First sign-in onboarding
+
+The first time someone signs in they land on `/welcome`, a short form asking
+their name, role, experience level, languages, goal, and team name and size.
+Answers are stored on their `users` row (`PUT /api/me/profile`), and every
+other page redirects to `/welcome` until it's filled in. `GET /api/me`
+returns the signed-in user and `profile_completed`.
+
+### Upgrading from GitHub sign-in
+
+Run `alembic upgrade head` (migration `0005`). Accounts created with GitHub
+sign-in are kept: signing in with a Google account whose verified email
+matches the account's stored email links the two. Accounts without a stored
+email (a private GitHub email) can't be linked automatically, and signing in
+with Google creates a new account.
 
 ## NVIDIA API setup
 

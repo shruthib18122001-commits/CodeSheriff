@@ -1,6 +1,7 @@
 """
 RQ worker process. Runs SEPARATELY from uvicorn -- background jobs
-(repo ingestion: clone -> parse -> embed) must never execute inside a
+(repo ingestion: clone -> parse -> embed; writing a new learning path's
+lessons) must never execute inside a
 FastAPI request handler, since a single job can take minutes and would
 block the event loop / request thread if run inline.
 
@@ -20,11 +21,17 @@ from rq.worker import SimpleWorker
 
 from app.core.config import settings
 from app.services import ingestion  # noqa: F401 -- registers run_ingestion_pipeline for RQ to import by path
+from app.services import lesson_prep  # noqa: F401 -- registers prepare_all_lessons
 
 logger = logging.getLogger(__name__)
 
 redis_conn = Redis.from_url(settings.redis_url)
-queue = Queue("ingestion", connection=redis_conn)
+# Listed in priority order: a waiting repo ingestion runs before the next
+# batch of background lesson writing.
+queues = [
+    Queue("ingestion", connection=redis_conn),
+    Queue(lesson_prep.QUEUE_NAME, connection=redis_conn),
+]
 
 # RQ's default Worker forks a child process per job (os.fork) and enforces
 # job timeouts via SIGALRM, neither of which exists on Windows. SimpleWorker
@@ -48,7 +55,7 @@ def run_worker() -> None:
     permanently since RQ doesn't retry it internally).
     """
     while True:
-        worker = WorkerClass([queue], connection=redis_conn)
+        worker = WorkerClass(queues, connection=redis_conn)
         try:
             worker.work()
         except Exception:

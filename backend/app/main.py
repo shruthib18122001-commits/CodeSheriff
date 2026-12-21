@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 import sqlalchemy
 
-from app.api import auth, repos, query, billing, community, onboarding as onboarding_api
+from app.api import auth, me, repos, query, billing, community, onboarding as onboarding_api
 from app.core.config import settings
 from app.db.session import engine, Base
 from app.models import user, repo, code_chunk, query_history, community_post, onboarding
@@ -36,6 +36,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
+app.include_router(me.router, prefix="/api/me", tags=["me"])
 app.include_router(repos.router, prefix="/api/repos", tags=["repos"])
 app.include_router(query.router, prefix="/api/query", tags=["query"])
 app.include_router(billing.router, prefix="/api/billing", tags=["billing"])

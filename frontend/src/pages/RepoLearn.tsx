@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import Markdown from "../components/Markdown";
 import RepoTabs from "../components/RepoTabs";
@@ -56,6 +56,21 @@ function RepoLearn() {
   useEffect(() => {
     if (repoStatus === "ready" && data && data.repo_status !== "ready") load();
   }, [repoStatus, data, load]);
+
+  // Lessons are written in the background after the path is generated:
+  // refresh until that finishes so the outline shows which are ready.
+  const preparing = !!data?.preparing;
+  useEffect(() => {
+    if (!repoId || !preparing) return;
+    const timer = window.setInterval(async () => {
+      try {
+        setData(await fetchLearningPath(repoId));
+      } catch {
+        // Transient; the next tick retries.
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [repoId, preparing]);
 
   const lessons = useMemo(() => allLessons(data?.path ?? null), [data]);
 
@@ -169,6 +184,23 @@ function RepoLearn() {
                     {data.completed_count} / {data.lesson_count} lessons · {pct}%
                   </span>
                 </div>
+                {data.prepared_count < data.lesson_count && (
+                  <p className="learn-prep-status">
+                    {data.preparing ? (
+                      <>
+                        <span className="spinner spinner-sm" />
+                        Writing lessons in the background: {data.prepared_count} of {data.lesson_count} ready. You can
+                        start with the first one now.
+                      </>
+                    ) : (
+                      <>
+                        {data.lesson_count - data.prepared_count} lesson
+                        {data.lesson_count - data.prepared_count === 1 ? " isn't" : "s aren't"} written yet. They'll
+                        be written when opened.
+                      </>
+                    )}
+                  </p>
+                )}
               </div>
 
               <div className="learn-layout">
@@ -187,7 +219,11 @@ function RepoLearn() {
                         >
                           <span className={`lesson-check${l.completed ? " done" : ""}`}>{l.completed ? "✓" : ""}</span>
                           <span className="learn-lesson-title">{l.title}</span>
-                          {l.quiz_total ? (
+                          {!l.prepared && data.preparing ? (
+                            <span className="lesson-pending" title="Being written in the background">
+                              writing…
+                            </span>
+                          ) : l.quiz_total ? (
                             <span className="lesson-score">
                               {l.quiz_score}/{l.quiz_total}
                             </span>
@@ -235,22 +271,32 @@ function LessonView({ repo, lessonId, onLessonUpdate, onNext }: LessonViewProps)
   const [submitting, setSubmitting] = useState(false);
   const [savingProgress, setSavingProgress] = useState(false);
 
+  const retryTimer = useRef<number | undefined>(undefined);
+
   const load = useCallback(async () => {
+    window.clearTimeout(retryTimer.current);
     setLoading(true);
     setError(null);
     try {
       const d = await fetchLesson(repo.id, lessonId);
       setDetail(d);
       setAnswers(d.quiz.map(() => null));
+      setLoading(false);
     } catch (e) {
+      // 409 = it's being written right now (by the background job or another
+      // open): keep showing the spinner and check again shortly.
+      if ((e as { response?: { status?: number } })?.response?.status === 409) {
+        retryTimer.current = window.setTimeout(load, 5000);
+        return;
+      }
       setError(errorDetail(e, "Could not load this lesson."));
-    } finally {
       setLoading(false);
     }
   }, [repo.id, lessonId]);
 
   useEffect(() => {
     load();
+    return () => window.clearTimeout(retryTimer.current);
   }, [load]);
 
   async function handleSubmitQuiz() {

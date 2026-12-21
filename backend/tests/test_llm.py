@@ -77,6 +77,12 @@ def test_json_completion_requests_json_mode_without_thinking(fake_chat):
     llm.json_completion("return JSON", max_tokens=4000)
     assert fake_chat.call_args.kwargs["thinking"] is False
     assert fake_chat.call_args.kwargs["json_mode"] is True
+    assert fake_chat.call_args.kwargs["timeout"] is None  # client default unless asked
+
+
+def test_json_completion_forwards_timeout(fake_chat):
+    llm.json_completion("return JSON", max_tokens=4000, timeout=90)
+    assert fake_chat.call_args.kwargs["timeout"] == 90
 
 
 def test_ask_codebase_uses_reasoning_model_for_high_effort_when_configured(fake_chat, monkeypatch):
