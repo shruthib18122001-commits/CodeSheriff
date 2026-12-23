@@ -8,6 +8,7 @@ pydantic-settings==2.5.2
 python-jose[cryptography]==3.3.0
 httpx==0.28.1
 redis==5.0.8
+pymongo==4.20.3  # AI call log (app/services/ai_log.py)
 openai==3.68.0  # NVIDIA API Catalog is OpenAI-compatible (app/services/nvidia.py)
 # tree-sitter-languages has no wheels past Python 3.11 and is unmaintained;
 # use the modern per-language grammar packages directly instead (see

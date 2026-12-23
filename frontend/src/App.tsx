@@ -9,6 +9,7 @@ import RepoCommunity from "./pages/RepoCommunity";
 import RepoLearn from "./pages/RepoLearn";
 import RepoTeam from "./pages/RepoTeam";
 import Welcome from "./pages/Welcome";
+import AiHealth from "./pages/AiHealth";
 import { isLoggedIn } from "./lib/auth";
 import { useMe } from "./lib/useMe";
 import { AccountGate } from "./components/AccountGate";
@@ -60,6 +61,14 @@ function App() {
         element={
           <Protected>
             <RepoTeam />
+          </Protected>
+        }
+      />
+      <Route
+        path="/ai-health"
+        element={
+          <Protected>
+            <AiHealth />
           </Protected>
         }
       />

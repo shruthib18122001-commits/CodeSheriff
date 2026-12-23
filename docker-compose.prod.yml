@@ -1,4 +1,5 @@
-# Production stack: Postgres (pgvector) + Redis + API + RQ worker + Caddy
+# Production stack: Postgres (pgvector) + Redis + MongoDB (AI call log) + API +
+# RQ worker + Caddy
 # (static frontend, /api proxy, automatic HTTPS).
 #
 #   cp deploy/env.prod.example .env.prod   # then fill it in
@@ -30,6 +31,14 @@ services:
     volumes:
       - redisdata:/data
 
+  # AI call log. Not published to the host: only api and worker can reach it.
+  # Set MONGODB_URL in .env.prod to use MongoDB Atlas instead.
+  mongo:
+    image: mongo:8.2
+    restart: unless-stopped
+    volumes:
+      - mongodata:/data/db
+
   api:
     build: ./backend
     restart: unless-stopped
@@ -37,10 +46,13 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/codesheriff
       REDIS_URL: redis://redis:6379/0
+      MONGODB_URL: ${MONGODB_URL:-mongodb://mongo:27017}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_started
+      mongo:
         condition: service_started
 
   worker:
@@ -51,6 +63,7 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/codesheriff
       REDIS_URL: redis://redis:6379/0
+      MONGODB_URL: ${MONGODB_URL:-mongodb://mongo:27017}
     depends_on:
       - api
 
@@ -71,5 +84,6 @@ services:
 volumes:
   pgdata:
   redisdata:
+  mongodata:
   caddy_data:
   caddy_config:

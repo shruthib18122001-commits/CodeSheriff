@@ -44,6 +44,10 @@ for the mentor to track every new hire's progress.
   learning it.
 - **Billing** — Free / Pro / Team plans (Stripe), gating connected-repo count
   and monthly query volume. Joining a repo as a learner doesn't use a repo slot.
+- **AI health** (admins) — every request to the AI provider is logged in
+  MongoDB; a dashboard shows request volume, failure rate and why calls
+  failed, reply time (typical and slowest 5%), and tokens, per feature and
+  per model. See [AI call log](#ai-call-log-mongodb).
 
 ## Architecture
 
@@ -51,6 +55,7 @@ for the mentor to track every new hire's progress.
 - **Backend**: FastAPI
 - **Database**: PostgreSQL + pgvector (semantic code search)
 - **Cache / queue**: Redis + RQ (background ingestion worker)
+- **AI call log**: MongoDB (one document per AI request; stats via aggregation)
 - **AI**: tree-sitter (Python/JS/TS/TSX) for parsing; NVIDIA API Catalog
   (OpenAI-compatible) for embeddings (`nvidia/nemotron-3.5-embed-1b`) and
   generation (`nvidia/nemotron-3.5-lightning-30b-a3b`, plus
@@ -62,12 +67,13 @@ write down *why* you chose each piece as you build it, not after).
 
 ## Local setup
 
-### 1. Start Postgres + Redis
+### 1. Start Postgres + Redis + MongoDB
 ```bash
 docker-compose up -d
 ```
 Postgres is exposed on host port `5433` (not `5432`) to avoid clashing with a
-locally installed Postgres.
+locally installed Postgres. MongoDB (port `27017`) only holds the AI call log;
+the app runs without it if `MONGODB_URL` is left empty.
 
 ### 2. Backend
 ```bash
@@ -132,6 +138,38 @@ sign-in are kept: signing in with a Google account whose verified email
 matches the account's stored email links the two. Accounts without a stored
 email (a private GitHub email) can't be linked automatically, and signing in
 with Google creates a new account.
+
+## AI call log (MongoDB)
+
+Every request to the NVIDIA API (chat replies and embeddings) is written to
+the `ai_calls` collection by `backend/app/services/ai_log.py`. Each document
+records which feature made the call (Q&A chat, lesson, indexing, ...), the
+repo and user, the model, latency, tokens in and out, whether the reply was cut
+off by the token limit, and for failures a category (timed out, rate limited,
+model unavailable, ...) plus the provider's error message. **Prompts and
+answers are not stored.** Entries delete themselves after
+`AI_LOG_RETENTION_DAYS` (a TTL index).
+
+The **AI health** page (sidebar → AI health, at `/ai-health`) reads it through
+`GET /api/ai-stats?days=1|7|30`, which runs one aggregation (`$facet` +
+`$percentile` + `$dateTrunc`) in `backend/app/services/ai_stats.py`.
+
+Setup, in `backend/.env`:
+```
+MONGODB_URL=mongodb://localhost:27017
+ADMIN_EMAILS=you@gmail.com        # who can open the AI health page
+```
+Then restart the API and the worker. Needs MongoDB 7.0+ (for `$percentile`);
+compose uses 8.2, because 8.0.x refuses to start on Docker Desktop's current
+Linux kernel. For production you can point `MONGODB_URL` at a free MongoDB
+Atlas cluster instead of the bundled container.
+
+Logging never breaks an AI call: each write is capped at 1 second, and if
+MongoDB is unreachable logging pauses for 60 seconds instead of retrying on
+every call. To run the stats test against a real MongoDB:
+```bash
+MONGODB_TEST_URL=mongodb://localhost:27017 pytest tests/test_ai_stats.py
+```
 
 ## NVIDIA API setup
 

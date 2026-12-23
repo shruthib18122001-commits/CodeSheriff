@@ -17,6 +17,7 @@ import openai
 from openai import OpenAI
 
 from app.core.config import settings
+from app.services import ai_log
 
 logger = logging.getLogger(__name__)
 
@@ -103,9 +104,11 @@ def chat(
     if timeout is not None:
         kwargs["timeout"] = timeout
     client = get_client()
+    log_details = dict(max_tokens=max_tokens, thinking=thinking, json_mode=json_mode, timeout_s=timeout)
     try:
-        response = client.chat.completions.create(
-            **kwargs, extra_body={"chat_template_kwargs": {"enable_thinking": thinking}}
+        response = _create_chat(
+            client, kwargs, log_details,
+            extra_body={"chat_template_kwargs": {"enable_thinking": thinking}},
         )
     except openai.BadRequestError as e:
         message = str(e)
@@ -113,7 +116,7 @@ def chat(
             raise
         logger.info("Model %s rejected an optional parameter (%s); retrying without extras", kwargs["model"], message[:200])
         kwargs.pop("response_format", None)
-        response = client.chat.completions.create(**kwargs)
+        response = _create_chat(client, kwargs, {**log_details, "json_mode": False, "fallback": True})
     if not response.choices:
         return ""
     choice = response.choices[0]
@@ -121,6 +124,16 @@ def chat(
         # A truncated JSON reply is unparseable; a truncated answer ends mid-sentence.
         logger.warning("Model %s hit its %d-token limit; the reply is truncated", kwargs["model"], max_tokens)
     return strip_reasoning(choice.message.content or "")
+
+
+def _create_chat(client: OpenAI, kwargs: dict, log_details: dict, **extra):
+    """One chat request, recorded in the AI call log (app/services/ai_log.py)."""
+    with ai_log.track("chat", kwargs["model"], **log_details) as call:
+        response = client.chat.completions.create(**kwargs, **extra)
+        call.set_usage(getattr(response, "usage", None))
+        if response.choices and isinstance(response.choices[0].finish_reason, str):
+            call.set(finish_reason=response.choices[0].finish_reason)
+        return response
 
 
 def embed(texts: list[str], input_type: Literal["passage", "query"]) -> list[list[float]]:
@@ -135,13 +148,18 @@ def embed(texts: list[str], input_type: Literal["passage", "query"]) -> list[lis
 
     for attempt in range(1, MAX_RATE_LIMIT_RETRIES + 1):
         try:
-            response = client.embeddings.create(
-                model=settings.nvidia_embedding_model,
-                input=safe_texts,
-                dimensions=EMBEDDING_DIM,
-                encoding_format="float",
-                extra_body={"input_type": input_type, "truncate": "END"},
-            )
+            with ai_log.track(
+                "embedding", settings.nvidia_embedding_model,
+                input_type=input_type, batch_size=len(safe_texts), attempt=attempt,
+            ) as call:
+                response = client.embeddings.create(
+                    model=settings.nvidia_embedding_model,
+                    input=safe_texts,
+                    dimensions=EMBEDDING_DIM,
+                    encoding_format="float",
+                    extra_body={"input_type": input_type, "truncate": "END"},
+                )
+                call.set_usage(getattr(response, "usage", None))
             vectors = [item.embedding for item in sorted(response.data, key=lambda d: d.index)]
             if vectors and len(vectors[0]) != EMBEDDING_DIM:
                 raise NvidiaConfigError(

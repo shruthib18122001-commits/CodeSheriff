@@ -17,6 +17,7 @@ from app.models.onboarding import LearningPath, LessonContent, LessonProgress, R
 from app.models.query_history import QueryHistory
 from app.models.repo import IndexStatus, Repo
 from app.models.user import User
+from app.services import ai_log
 from app.services.billing import check_repo_limit
 from app.services.ingestion import enqueue_ingestion, ingestion_queue
 from app.services.llm import json_completion, parse_json_response
@@ -98,9 +99,10 @@ def _parse_json_response(text: str) -> dict:
     return parsed
 
 
-def _json_completion_or_502(prompt: str, max_tokens: int) -> str:
+def _json_completion_or_502(prompt: str, max_tokens: int, *, feature: str, repo_id, user_id) -> str:
     try:
-        return json_completion(prompt, max_tokens=max_tokens)
+        with ai_log.tagged(feature, repo_id=repo_id, user_id=user_id):
+            return json_completion(prompt, max_tokens=max_tokens)
     except Exception as e:
         logger.exception("NVIDIA LLM call failed")
         raise HTTPException(status_code=502, detail="AI service is temporarily unavailable") from e
@@ -254,7 +256,9 @@ def get_repo_architecture(
         "their dependencies.\n\n" + "\n".join(summary_parts)
     )
 
-    raw = _json_completion_or_502(prompt, max_tokens=3000)
+    raw = _json_completion_or_502(
+        prompt, max_tokens=3000, feature="architecture", repo_id=repo.id, user_id=current_user.id
+    )
     parsed = _parse_json_response(raw)
     result = ArchitectureResponse(
         nodes=[ArchitectureNode(**n) for n in parsed.get("nodes", [])],
@@ -302,7 +306,9 @@ def get_repo_drift(
         f"## Actual code structure\n{structure_summary}"
     )
 
-    raw = _json_completion_or_502(prompt, max_tokens=2000)
+    raw = _json_completion_or_502(
+        prompt, max_tokens=2000, feature="drift", repo_id=repo.id, user_id=current_user.id
+    )
     parsed = _parse_json_response(raw)
     return DriftResponse(drifts=[DriftItem(**d) for d in parsed.get("drifts", [])])
 

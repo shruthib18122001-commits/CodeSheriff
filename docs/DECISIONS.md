@@ -279,3 +279,33 @@ lessons in one request would take several minutes and time out.
 **Tradeoff:** Every lesson costs an AI call up front, even ones nobody
 opens. Lessons the job fails to write fall back to on-demand generation
 rather than being retried by the job.
+
+## [2026-12-23] AI call log in MongoDB, alongside Postgres
+**Choice:** Log every NVIDIA API request (chat and embeddings) as one
+document in a MongoDB `ai_calls` collection, with a TTL index for
+retention, and compute the AI health dashboard with a single aggregation
+pipeline (`$facet`, `$percentile`, `$dateTrunc`). Postgres stays the
+database for everything else.
+**Alternatives considered:** a Postgres table; plain log files; a hosted
+observability tool (Langfuse, Helicone, Datadog); moving the whole app to
+MongoDB.
+**Why:** The log is append-only, high-volume and never joined with app
+data, and its fields differ by call type (chat has output tokens and a
+finish reason; embeddings have batch size and attempt number), so a
+schemaless document store fits it. A TTL index expires old entries without
+a cleanup job, and one `$facet` pipeline returns every breakdown the page
+needs in one round trip. Keeping it out of Postgres means heavy logging
+writes never compete with the app's transactional queries. Moving the app
+itself to MongoDB was rejected: users, repos, paths, lessons and progress
+are relational, and pgvector already handles code search.
+**How it stays safe:** logging is off when `MONGODB_URL` is empty, writes
+are capped at 1s, and after a failure logging pauses for 60s rather than
+slowing every AI call while MongoDB is down. Each RQ job process (forked)
+opens its own client. Prompts and answers are not stored, only metadata.
+Which feature made a call travels in context variables set by
+`ai_log.tagged(...)` at each entry point, so the AI helpers in between
+didn't need new parameters.
+**Tradeoff:** A third datastore to run and back up. Latency percentiles
+are approximate (`$percentile` with `method: "approximate"`) and need
+MongoDB 7.0+. The log is best-effort: calls made while MongoDB is down are
+not recorded.

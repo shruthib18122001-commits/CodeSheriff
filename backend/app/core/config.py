@@ -6,6 +6,16 @@ class Settings(BaseSettings):
     database_url: str = "postgresql://postgres:postgres@localhost:5432/codesheriff"
     redis_url: str = "redis://localhost:6379/0"
 
+    # MongoDB holds the AI call log (app/services/ai_log.py). Empty turns
+    # logging off; the app works the same without it.
+    mongodb_url: str = ""
+    mongodb_db: str = "codesheriff"
+    # Log entries delete themselves after this many days (TTL index).
+    ai_log_retention_days: int = 30
+
+    # Comma-separated emails that may open the AI health page.
+    admin_emails: str = ""
+
     # Google OAuth (the only sign-in method). Create a "Web application"
     # OAuth client in Google Cloud Console and register this redirect URI.
     google_client_id: str = ""

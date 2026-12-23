@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 import sqlalchemy
 
-from app.api import auth, me, repos, query, billing, community, onboarding as onboarding_api
+from app.api import ai_stats, auth, me, repos, query, billing, community, onboarding as onboarding_api
 from app.core.config import settings
 from app.db.session import engine, Base
 from app.models import user, repo, code_chunk, query_history, community_post, onboarding
@@ -42,6 +42,7 @@ app.include_router(query.router, prefix="/api/query", tags=["query"])
 app.include_router(billing.router, prefix="/api/billing", tags=["billing"])
 app.include_router(community.router, prefix="/api/community", tags=["community"])
 app.include_router(onboarding_api.router, prefix="/api/onboarding", tags=["onboarding"])
+app.include_router(ai_stats.router, prefix="/api/ai-stats", tags=["ai-stats"])
 
 
 @app.get("/health")

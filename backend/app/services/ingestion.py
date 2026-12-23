@@ -27,6 +27,7 @@ from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.code_chunk import CodeChunk
 from app.models.repo import IndexStatus, Repo
+from app.services import ai_log
 from app.services.embedder import embed_repo_chunks
 
 logger = logging.getLogger(__name__)
@@ -105,7 +106,8 @@ def run_ingestion_pipeline(repo_id: str) -> None:
         db.commit()
 
         _set_status(db, repo_row, IndexStatus.embedding)
-        embed_repo_chunks(db, repo_row.id)
+        with ai_log.tagged("indexing", repo_id=repo_row.id):
+            embed_repo_chunks(db, repo_row.id)
 
         repo_row.last_indexed_commit_sha = _safe_head_sha(clone_path)
         _set_status(db, repo_row, IndexStatus.ready)

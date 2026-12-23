@@ -1,7 +1,8 @@
 import { useEffect, useState, type MouseEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { fetchPlan, PLAN_QUERY_LIMITS, type PlanInfo, type Repo } from "../lib/api";
 import { logout } from "../lib/auth";
+import { useMe } from "../lib/useMe";
 import { useRepos } from "../lib/useRepo";
 import ConnectRepoModal from "./ConnectRepoModal";
 import JoinRepoModal from "./JoinRepoModal";
@@ -20,6 +21,7 @@ function Sidebar({ activeRepoId, linkTo = "learn", planRefreshSignal }: Props) {
   const [plan, setPlan] = useState<PlanInfo | null>(null);
   const [modal, setModal] = useState<"connect" | "join" | null>(null);
   const navigate = useNavigate();
+  const { me } = useMe();
 
   useEffect(() => {
     fetchPlan()
@@ -110,6 +112,11 @@ function Sidebar({ activeRepoId, linkTo = "learn", planRefreshSignal }: Props) {
               </p>
             )}
           </>
+        )}
+        {me?.is_admin && (
+          <Link className="btn btn-outline btn-sm" style={{ marginTop: 10, width: "100%" }} to="/ai-health">
+            AI health
+          </Link>
         )}
         <button className="btn btn-outline btn-sm" style={{ marginTop: 10, width: "100%" }} onClick={logout}>
           Sign out

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
-from app.core.deps import get_current_user
+from app.core.deps import get_current_user, is_admin
 from app.db.session import get_db
 from app.models.user import User, display_name
 
@@ -77,6 +77,7 @@ class MeResponse(BaseModel):
     team_name: Optional[str]
     team_size: Optional[str]
     profile_completed: bool
+    is_admin: bool = False
 
 
 def _to_response(user: User) -> MeResponse:
@@ -93,6 +94,7 @@ def _to_response(user: User) -> MeResponse:
         team_name=user.team_name,
         team_size=user.team_size,
         profile_completed=user.profile_completed_at is not None,
+        is_admin=is_admin(user),
     )
 
 

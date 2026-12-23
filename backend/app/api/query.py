@@ -13,6 +13,7 @@ from app.models.query_history import QueryHistory
 from app.models.repo import IndexStatus
 from app.models.user import User
 from app.services.billing import check_query_limit
+from app.services import ai_log
 from app.services.llm import ask_codebase, embed_text, is_supported_attachment, search_chunks
 
 router = APIRouter()
@@ -98,16 +99,17 @@ def ask_question(
             detail=f"Attachments too large ({total_bytes // 1024}KB); limit is {MAX_ATTACHMENTS_BYTES // 1024}KB.",
         )
 
-    query_embedding = embed_text(payload.question)
-    chunks = search_chunks(db, repo.id, query_embedding, top_k=8)
-    result = ask_codebase(
-        payload.question,
-        chunks,
-        thinking_level=payload.thinking_level,
-        attachments=[a.model_dump() for a in payload.attachments],
-        history=[t.model_dump() for t in payload.history],
-        team_notes=repo.onboarding_notes,
-    )
+    with ai_log.tagged("chat", repo_id=repo.id, user_id=current_user.id):
+        query_embedding = embed_text(payload.question)
+        chunks = search_chunks(db, repo.id, query_embedding, top_k=8)
+        result = ask_codebase(
+            payload.question,
+            chunks,
+            thinking_level=payload.thinking_level,
+            attachments=[a.model_dump() for a in payload.attachments],
+            history=[t.model_dump() for t in payload.history],
+            team_notes=repo.onboarding_notes,
+        )
 
     current_user.queries_this_month += 1
 

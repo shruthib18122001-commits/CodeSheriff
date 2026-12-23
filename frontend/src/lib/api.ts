@@ -130,6 +130,8 @@ export interface Me {
   team_size: TeamSize | null;
   /** False until the onboarding form at /welcome has been submitted. */
   profile_completed: boolean;
+  /** Listed in the server's ADMIN_EMAILS: may open the AI health page. */
+  is_admin: boolean;
 }
 
 export async function fetchMe(): Promise<Me> {
@@ -375,4 +377,50 @@ export async function disableInvite(repoId: string): Promise<void> {
 export async function saveOnboardingNotes(repoId: string, notes: string): Promise<string | null> {
   const { data } = await api.put<{ notes: string | null }>(`/onboarding/${repoId}/notes`, { notes });
   return data.notes;
+}
+
+// ---------- AI health (MongoDB AI call log) ----------
+
+export interface AiMetrics {
+  calls: number;
+  errors: number;
+  /** 0..1 */
+  error_rate: number;
+  /** Median latency of successful calls; null when none succeeded. */
+  p50_ms: number | null;
+  /** 95th-percentile latency of successful calls. */
+  p95_ms: number | null;
+  tokens_in: number;
+  tokens_out: number;
+  /** Replies cut off by the token limit. */
+  truncated: number;
+}
+
+export interface AiStats {
+  /** False when the server has no MONGODB_URL: nothing is being logged. */
+  enabled: boolean;
+  days: number;
+  bucket: "hour" | "day" | null;
+  since: string | null;
+  summary: AiMetrics | null;
+  /** "chat" and "embedding" kept apart: their latencies differ by 10-100x. */
+  by_kind: (AiMetrics & { kind: string })[];
+  by_model: (AiMetrics & { model: string | null; kind: string | null })[];
+  by_feature: (AiMetrics & { feature: string; kind: string | null })[];
+  over_time: (AiMetrics & { start: string; by_kind: Record<string, AiMetrics> })[];
+  error_types: { error_type: string; count: number }[];
+  recent_errors: {
+    at: string;
+    kind: string | null;
+    feature: string | null;
+    model: string | null;
+    error_type: string | null;
+    error: string | null;
+    latency_ms: number | null;
+  }[];
+}
+
+export async function fetchAiStats(days: number): Promise<AiStats> {
+  const { data } = await api.get<AiStats>("/ai-stats", { params: { days } });
+  return data;
 }

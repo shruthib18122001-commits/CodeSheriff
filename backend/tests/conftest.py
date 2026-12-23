@@ -70,3 +70,15 @@ def fake_db():
         fake_db.query.return_value.filter.return_value.first.return_value = repo
     """
     return MagicMock()
+
+
+@pytest.fixture(autouse=True)
+def ai_log_off(monkeypatch):
+    """
+    The AI call log stays off in tests even if backend/.env sets MONGODB_URL,
+    so no test writes to a real MongoDB. Tests of the log turn it on themselves.
+    """
+    from app.services import ai_log
+
+    monkeypatch.setattr(ai_log.settings, "mongodb_url", "")
+    monkeypatch.setattr(ai_log, "_paused_until", 0.0)

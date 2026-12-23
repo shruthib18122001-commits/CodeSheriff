@@ -17,5 +17,15 @@ services:
     ports:
       - "6379:6379"
 
+  # AI call log (backend/app/services/ai_log.py). Needs 7.0+ for $percentile;
+  # 8.0.x refuses to start on Docker Desktop's current kernel (SERVER-121912).
+  mongo:
+    image: mongo:8.2
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodata:/data/db
+
 volumes:
   pgdata:
+  mongodata:

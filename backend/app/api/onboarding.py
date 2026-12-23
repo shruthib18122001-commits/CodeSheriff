@@ -39,7 +39,7 @@ from app.models.onboarding import LearningPath, LessonContent, LessonProgress, R
 from app.models.query_history import QueryHistory
 from app.models.repo import IndexStatus, Repo
 from app.models.user import User, display_name
-from app.services import lesson_prep
+from app.services import ai_log, lesson_prep
 from app.services import onboarding as svc
 
 logger = logging.getLogger(__name__)
@@ -360,7 +360,8 @@ def generate_learning_path(
         raise HTTPException(status_code=409, detail="A learning path is already being generated. Try again in a minute.")
     try:
         try:
-            outline = svc.generate_learning_path(db, repo)
+            with ai_log.tagged("learning_path", repo_id=repo.id, user_id=current_user.id):
+                outline = svc.generate_learning_path(db, repo)
         except svc.CurriculumError as e:
             logger.warning("Learning path generation failed for repo %s: %s", repo.id, e)
             raise HTTPException(status_code=502, detail=f"Couldn't generate a learning path: {e}") from e
@@ -415,7 +416,8 @@ def get_lesson(
             raise HTTPException(status_code=409, detail="This lesson is being prepared. Try again in a few seconds.")
         try:
             try:
-                content = svc.generate_lesson_content(db, repo, module, lesson)
+                with ai_log.tagged("lesson", repo_id=repo.id, user_id=current_user.id):
+                    content = svc.generate_lesson_content(db, repo, module, lesson)
             except svc.CurriculumError as e:
                 raise HTTPException(status_code=502, detail=f"Couldn't prepare this lesson: {e}") from e
             except Exception as e:

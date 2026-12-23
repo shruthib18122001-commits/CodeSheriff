@@ -1679,3 +1679,311 @@ a.source-chip:hover {
   font-style: italic;
   color: var(--color-text-dim);
 }
+
+/* ---------- AI health ---------- */
+
+.ai-health .muted {
+  color: var(--color-text-dim);
+}
+
+.ai-health .mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.ai-health-intro {
+  margin: 0 0 16px;
+  font-size: 14px;
+  max-width: 760px;
+  line-height: 1.5;
+}
+
+.filter-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.range-picker {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+}
+
+.range-option {
+  border: none;
+  background: transparent;
+  color: var(--color-text-dim);
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 13px;
+}
+
+.range-option:hover {
+  color: var(--color-text);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.range-option.active {
+  color: var(--color-text);
+  background: var(--color-surface-raised);
+  font-weight: 600;
+}
+
+.ai-health-content {
+  transition: opacity 0.15s ease;
+}
+
+.ai-health-content.is-refreshing {
+  opacity: 0.55;
+}
+
+.stat-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.stat-tile {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+}
+
+.stat-tile-label {
+  font-size: 12px;
+  color: var(--color-text-dim);
+}
+
+.stat-tile-value {
+  font-size: 26px;
+  font-weight: 600;
+  margin-top: 4px;
+}
+
+.stat-tile-note {
+  font-size: 12px;
+  color: var(--color-text-dim);
+  margin-top: 4px;
+}
+
+.health-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text);
+  border: 1px solid currentColor;
+}
+
+.health-pill.good { color: #53c556; }
+.health-pill.warning { color: #fbb315; }
+.health-pill.critical { color: #eb6263; }
+
+.ai-health-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.ai-health-grid .card {
+  min-width: 0;
+}
+
+.card-subtitle {
+  margin: -6px 0 12px;
+  font-size: 12px;
+  color: var(--color-text-dim);
+}
+
+.ai-health .team-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cell-note {
+  color: var(--color-text-dim);
+}
+
+.bar-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.bar-list li {
+  display: grid;
+  grid-template-columns: 150px 1fr;
+  align-items: center;
+  gap: 12px;
+}
+
+.bar-list-track {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bar-list-bar {
+  display: block;
+  height: 14px;
+  min-width: 2px;
+  border-radius: 0 4px 4px 0;
+}
+
+.bar-list-value {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.error-message {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--color-text-dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Time chart (components/TimeChart.tsx) */
+
+.time-chart {
+  position: relative;
+}
+
+.chart-legend {
+  display: flex;
+  gap: 16px;
+  font-size: 12px;
+  color: var(--color-text-dim);
+  margin-bottom: 8px;
+}
+
+.chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.legend-line {
+  width: 14px;
+  height: 2px;
+  border-radius: 1px;
+  flex: none;
+}
+
+.chart-frame {
+  position: relative;
+  width: 100%;
+}
+
+.chart-frame svg {
+  display: block;
+  outline: none;
+}
+
+.chart-frame svg:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.chart-tick {
+  font-size: 11px;
+  fill: #8b949e;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-end-label {
+  font-size: 11px;
+  fill: var(--color-text);
+}
+
+.chart-tooltip {
+  position: absolute;
+  width: 190px;
+  pointer-events: none;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  font-size: 12px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  z-index: 2;
+}
+
+.chart-tooltip-title {
+  color: var(--color-text-dim);
+  margin-bottom: 6px;
+}
+
+.chart-tooltip-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.chart-tooltip-row strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-tooltip-row span:last-child {
+  color: var(--color-text-dim);
+}
+
+.chart-tooltip-total {
+  border-top: 1px solid var(--color-border);
+  margin-top: 4px;
+  padding-top: 6px;
+}
+
+.chart-table {
+  margin-top: 10px;
+  font-size: 12px;
+}
+
+.chart-table summary {
+  cursor: pointer;
+  color: var(--color-text-dim);
+}
+
+.chart-table table {
+  margin-top: 8px;
+}
+
+.chart-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1100px) {
+  .ai-health-grid {
+    grid-template-columns: 1fr;
+  }
+}

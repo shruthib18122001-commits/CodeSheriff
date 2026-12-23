@@ -25,6 +25,7 @@ from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.onboarding import LearningPath, LessonContent
 from app.models.repo import Repo
+from app.services import ai_log
 from app.services import onboarding as svc
 
 logger = logging.getLogger(__name__)
@@ -104,7 +105,8 @@ def _prepare_lesson(db, repo: Repo, path_id, module: dict, lesson: dict) -> None
     if not redis_conn.set(key, "1", nx=True, ex=LOCK_SECONDS):
         return  # someone opened it and is generating it right now
     try:
-        content = svc.generate_lesson_content(db, repo, module, lesson)
+        with ai_log.tagged("lesson_prep", repo_id=repo.id):
+            content = svc.generate_lesson_content(db, repo, module, lesson)
         db.add(LessonContent(path_id=path_id, lesson_id=lesson_id, content=content))
         db.commit()
         logger.info("Prepared lesson %s of path %s", lesson_id, path_id)
